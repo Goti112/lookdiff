@@ -1,0 +1,35 @@
+{
+  "name": "lookdiff",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "git diff, but for what your app looks like.",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "check": "tsc --noEmit",
+    "bench": "node bench/run.ts",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.1",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pngjs": "^6.0.5",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "bin": {
+    "lookdiff": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "report"
+  ]
+}
