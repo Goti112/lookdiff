@@ -17,7 +17,7 @@ function appsIn(dir: string): string[] {
   try { return readdirSync(dir).filter(d => { try { const p = JSON.parse(readFileSync(join(dir, d, 'package.json'), 'utf8')), deps = { ...p.dependencies, ...p.devDependencies }; return existsSync(join(dir, d, '.git')) && (deps.next || deps.vite); } catch { return false; } }); } catch { return []; }
 }
 
-export interface Project { dir: string; name: string; framework: 'next' | 'vite'; flags: string[]; commit: string; short: string; prefix: string; warnings: string[] }
+export interface Project { dir: string; name: string; framework: 'next' | 'vite'; flags: string[]; /** Set in the dev script. */ env: Record<string, string>; commit: string; short: string; prefix: string; warnings: string[] }
 
 export function inspect(from: string, base: string, evenIfClean = false): Project {
   // Like git, it works from any folder inside the app.
@@ -39,7 +39,11 @@ export function inspect(from: string, base: string, evenIfClean = false): Projec
   // The app starts with the flags of its own dev script, without those about address, port and https.
   const script: string = pkg.scripts?.dev ?? '', words = (new RegExp(`(?:^|[\\s/])${framework}(?:\\s+dev)?(?=\\s|$)([^&|;]*)`).exec(script)?.[1] ?? '').trim().split(/\s+/).filter(Boolean), flags: string[] = [];
   for (let i = 0; i < words.length; i++) { if (/^(-p|-H|--port|--host|--hostname|--open|--strictPort|--experimental-https-(key|cert|ca))$/.test(words[i])) { if (words[i + 1] && !words[i + 1].startsWith('-')) i++; } else if (!/^(--(port|host|hostname|open|experimental-https-\w+)=|--experimental-https$|\$)/.test(words[i])) flags.push(words[i]); }
-  return { dir, name: pkg.name || basename(dir), framework, flags, commit, short: commit.slice(0, 7), prefix, warnings };
+  // What comes before it there: settings, or something else that lookdiff does not run.
+  const env: Record<string, string> = {}, head = script.slice(0, new RegExp(`(?:^|[\\s/])${framework}(?:\\s|$)`).exec(script)?.index ?? 0).split(/&&|\|\||[;|]/).pop()!, other: string[] = [];
+  for (const w of head.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []) { const [, k, v] = /^([A-Za-z_]\w*)=(.*)$/.exec(w) ?? []; if (k) { if (k !== 'PORT' && !v.includes('$')) env[k] = v.replace(/["']/g, ''); } else if (!/^(cross-env(-shell)?|env|npx|bunx?|--bun|pnpm|yarn|exec|run|x)$|node_modules/.test(w)) other.push(w); }
+  if (other.length) warnings.push(`The dev script starts with “${other[0]}”, which lookdiff leaves out: what it sets may be missing.`);
+  return { dir, name: pkg.name || basename(dir), framework, flags, env, commit, short: commit.slice(0, 7), prefix, warnings };
 }
 
 const HOME = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'lookdiff'), RUN = join(HOME, `run-${process.pid}`), kids = new Set<ChildProcess>();
@@ -102,8 +106,9 @@ export class Copy {
     this.stop(); for (const f of [...gone, ...news]) rmSync(join(this.dir, f), { recursive: true, force: true }); for (const f of news) if (isLink(from(f))) bring(this.p.dir, this.dir, f); else clone(from(f), join(this.dir, f)); return true;
   }
   /** Gets ready to be looked at again. Says whether it had to start anew. */
-  async refresh(): Promise<boolean> {
-    const files = this.side === 'after' ? this.sync() : [], set = this.configure(), anew = this.install() || set || !this.alive || files.some(f => /^(package\.json|\.env.*|[\w-]+\.config\.\w+|tsconfig.*)$/.test(f));
+  async refresh(now = this.p): Promise<boolean> {
+    const how = (p: Project) => JSON.stringify([p.flags, p.env]), other = how(now) !== how(this.p); this.p = { ...this.p, flags: now.flags, env: now.env };
+    const files = this.side === 'after' ? this.sync() : [], set = this.configure(), anew = this.install() || set || other || !this.alive || files.some(f => /^(package\.json|\.env.*|[\w-]+\.config\.\w+|tsconfig.*)$/.test(f));
     if (anew) { this.stop(); await this.start(); } else if (files.length) await new Promise(r => setTimeout(r, 1000)); return anew;
   }
   /** Brings over what has changed in the project. Says which files. */
@@ -115,9 +120,9 @@ export class Copy {
   stop() { this.alive = false; if (this.kid) kill(this.kid); }
   async start() {
     const port = await new Promise<number>(r => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => r(port)); }); }), next = this.p.framework === 'next'; this.log = '';
-    const kid = this.kid = spawn(join(this.dir, 'node_modules', '.bin', this.p.framework), next ? ['dev', ...this.p.flags, '-p', `${port}`] : [...this.p.flags, '--port', `${port}`, '--strictPort', '--host', 'localhost'], { cwd: this.dir, detached: true, env: { ...process.env, PORT: `${port}`, BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1', FORCE_COLOR: '0' } }); kids.add(kid);
+    const kid = this.kid = spawn(join(this.dir, 'node_modules', '.bin', this.p.framework), next ? ['dev', ...this.p.flags, '-p', `${port}`] : [...this.p.flags, '--port', `${port}`, '--strictPort', '--host', 'localhost'], { cwd: this.dir, detached: true, env: { ...process.env, ...this.p.env, PORT: `${port}`, BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1', FORCE_COLOR: '0' } }); kids.add(kid);
     let dead = false; kid.on('error', () => { dead = true; }); kid.on('exit', () => { dead = true; if (this.kid === kid) this.alive = false; }); for (const s of [kid.stdout!, kid.stderr!]) s.on('data', d => { this.log = (this.log + d).slice(-20_000); }); this.url = `http://localhost:${port}`;
-    for (const t = Date.now(); Date.now() - t < 120_000;) { try { await fetch(this.url, { signal: AbortSignal.timeout(100_000) }); this.alive = !dead; return; } catch { if (dead) break; await new Promise(r => setTimeout(r, 150)); } }
+    for (const t = Date.now(); Date.now() - t < 120_000;) { try { await fetch(this.url, { redirect: 'manual', signal: AbortSignal.timeout(100_000) }); this.alive = !dead; return; } catch { if (dead) break; await new Promise(r => setTimeout(r, 150)); } }
     throw new Problem(`${this.side === 'before' ? 'The version in the commit' : 'The app with your changes'} does not start.`, this.tail());
   }
   // eslint-disable-next-line no-control-regex

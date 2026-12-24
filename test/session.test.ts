@@ -12,5 +12,7 @@ test('pages with names of their own are different pages', () => {
   for (const l of [settings, docs, user]) expect(choose(l, ['/'], 20).pages).toEqual(l);
 });
 test('says which kinds it did not open whole', () => expect(choose(['/post/1', '/post/2', '/post/3', '/post/4', ...[...'abcdefghi'].map(s => `/blog/${s}`)], ['/'], 20).alike).toEqual(new Map([['/post/…', 2], ['/blog/…', 7]])));
+test('a slash at the end changes nothing', () => expect(choose([...'abcdefghijkl'].map(s => `/blog/${s}/`), ['/'], 20).pages).toEqual(['/blog/a/', '/blog/b/']));
+test('opens pages that only look like something else, and says what it leaves out', () => { const fine = ['/design-outsourcing', '/blog-outreach', '/docs/2.10', '/@john.doe'], r = choose([...fine, '/logout', '/me/sign-out/', '/doc.pdf'], ['/'], 20); expect(r.pages).toEqual(fine); expect(r.shut).toEqual(['/logout', '/me/sign-out/', '/doc.pdf']); });
 test('never opens addresses that do something, files or the api', () => expect(choose(['/logout', '/auth/sign-out', '/api/x', '/feed.xml', '/posts/delete', '/ok'], ['/'], 20).pages).toEqual(['/ok']));
 test('says how many were left out', () => expect(choose(['/a', '/b', '/c'], ['/'], 3)).toEqual({ pages: ['/a', '/b'], more: 1 }));

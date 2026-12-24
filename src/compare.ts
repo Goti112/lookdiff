@@ -24,10 +24,10 @@ export function nameOf(els: El[], i: number): string {
 }
 
 /** Whether a piece of one picture looks the same as a piece of the same size in the other. */
-function looksSame(a: Shot, ra: Rect, b: Shot, rb: Rect, allow = 0): boolean {
+function looksSame(a: Shot, ra: Rect, b: Shot, rb: Rect, allow = 0, eye = 20): boolean {
   const w = Math.round(ra[2]), h = Math.round(ra[3]); if (Math.abs(ra[2] - rb[2]) > 0.6 || Math.abs(ra[3] - rb[3]) > 0.6) return false;
   const [ax, ay, bx, by] = [ra[0], ra[1], rb[0], rb[1]].map(Math.round); let off = 0; const limit = allow * w * h;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const X = ax + x, Y = ay + y, U = bx + x, V = by + y; if (X < 0 || Y < 0 || U < 0 || V < 0 || X >= a.pixels.w || U >= b.pixels.w || Y >= a.pixels.h || V >= b.pixels.h) continue; const p = (Y * a.pixels.w + X) * 4, q = (V * b.pixels.w + U) * 4; for (let k = 0; k < 3; k++) if (Math.abs(a.pixels.data[p + k] - b.pixels.data[q + k]) > 20) { if (++off > limit) return false; break; } }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const X = ax + x, Y = ay + y, U = bx + x, V = by + y; if (X < 0 || Y < 0 || U < 0 || V < 0 || X >= a.pixels.w || U >= b.pixels.w || Y >= a.pixels.h || V >= b.pixels.h) continue; const p = (Y * a.pixels.w + X) * 4, q = (V * b.pixels.w + U) * 4; for (let k = 0; k < 3; k++) if (Math.abs(a.pixels.data[p + k] - b.pixels.data[q + k]) > eye) { if (++off > limit) return false; break; } }
   return true;
 }
 /** The same picture half a pixel further down is drawn a little differently, so then only averages of small areas count. */
@@ -66,8 +66,10 @@ export function compare(a: Shot, b: Shot, noise?: Noise, m: Match = match(a, b))
   type Cause = { kind: Kind; a: number; b: number; changes: Change[]; breaks: { kind: Break; on: number; other?: number }[] };
   const maybe: [number, number][] = [], causes: Cause[] = [], onA = new Map<number, Cause>(), onB = new Map<number, Cause>(), add = (kind: Kind, i: number, j: number, changes: Change[] = []) => { const c: Cause = { kind, a: i, b: j, changes, breaks: [] }; causes.push(c); if (i >= 0) onA.set(i, c); if (j >= 0) onB.set(j, c); return c; };
   const whole = (kind: Kind, says: string): Finding[] => [{ spots: [{ shift: 0, before: [0, 0, a.width, Math.min(a.height, 600)], after: [0, 0, b.width, Math.min(b.height, 600)] }], keys: [says], kind, broken: kind === 'error', name: 'This page', says, at: { a: 0, b: 0 }, changes: [], also: [], count: 1 }];
-  if (b.error && !a.error) return [{ ...whole('error', 'Your code has an error')[0], keys: ['error|' + b.error.split('\n')[0]], detail: b.error }]; if (a.error && !b.error) return whole('added', 'This page works again'); if (a.error && b.error) return [];
-  if (b.status >= 400 && a.status < 400) return whole('error', b.status === 404 ? 'This page no longer exists' : `This page fails with error ${b.status}`); if (a.status >= 400 && b.status < 400) return whole('added', a.status === 404 ? 'This page is new' : 'This page works again');
+  const where = /([\w@./[\]()-]+\.\w+)(?::| \()(\d+:\d+)/.exec(b.error ?? ''); // the same place in the code is the same mistake, however it is told
+  if (b.error && !a.error) return [{ ...whole('error', 'Your code has an error')[0], keys: ['error|' + b.error.split('\n')[0], ...where ? [`error at ${where[1].replace(/^.*?\.\//, '')}:${where[2]}`] : []], detail: b.error }]; if (a.error && b.error) return [];
+  if (b.status >= 400 && (a.status < 400 || a.error)) return whole('error', b.status === 404 ? 'This page no longer exists' : `This page fails with error ${b.status}`); if (a.status >= 400 && b.status < 400) return whole('added', a.status === 404 ? 'This page is new' : 'This page works again');
+  if (a.error) return whole('added', 'This page works again');
   if (Buffer.compare(a.png, b.png) === 0 && JSON.stringify(a.els) === JSON.stringify(b.els)) return [];
 
   // 1. Causes: what is different in itself, not because something else moved it.
@@ -89,13 +91,15 @@ export function compare(a: Shot, b: Shot, noise?: Noise, m: Match = match(a, b))
   B.forEach((e, j) => {
     if (quietB(j)) return; const i = m.toA[j];
     if (i < 0) { if (lone(B, A, m.toA, j, b, a) && (!carries(B, m.toA, j) || e.paints && !e.text)) add('added', -1, j); return; }
-    const o = A[i], up = e.parent, pi = up >= 0 ? m.toA[up] : -1; if (!o.seen && !e.seen || up >= 0 && !e.seen && !B[up].seen) return; const changes: Change[] = [];
-    for (const prop of new Set([...Object.keys(o.styles), ...Object.keys(e.styles)])) { const from = o.styles[prop] ?? '', to = e.styles[prop] ?? ''; if (from === to) continue; if (prop === 'display' && pi >= 0 && e.seen && A[pi].styles.display !== B[up].styles.display && /^(inline-)?(block|flex|grid)$|^inline$/.test(to)) continue; if (INHERITED.has(prop) && pi >= 0 && A[pi].styles[prop] === from && B[up].styles[prop] === to) continue; changes.push({ prop, from, to }); }
+    const o = A[i], up = e.parent, pi = up >= 0 ? m.toA[up] : -1; if (!o.seen && !e.seen || up >= 0 && !e.seen && !B[up].seen) return; const changes: Change[] = [], resized = [2, 3].some(k => Math.abs(o.rect[k] - e.rect[k]) > 0.6); // what CSS adds to a box may follow its size
+    for (const prop of new Set([...Object.keys(o.styles), ...Object.keys(e.styles)])) { const from = o.styles[prop] ?? '', to = e.styles[prop] ?? ''; if (from === to) continue; if (prop === 'display' && pi >= 0 && e.seen && A[pi].styles.display !== B[up].styles.display && /^(inline-)?(block|flex|grid)$|^inline$/.test(to)) continue; if (INHERITED.has(prop) && pi >= 0 && A[pi].styles[prop] === from && B[up].styles[prop] === to) continue; if (resized && /^::\w+ (width|height|top|left|transform)$/.test(prop)) continue; changes.push({ prop, from, to }); }
     const [x0, y0] = place(A, i), [x1, y1] = place(B, j), shifted = Math.abs(x0 - x1) > 0.6 || Math.abs(y0 - y1) > 0.6, moved = shifted && changes.some(c => /^(margin|top|left|right|bottom|position|transform|translate|rotate|scale|align-self|order|float|grid-)/.test(c.prop));
     const pushes = changes.some(c => /^(margin|position|display|float|order|flex)/.test(c.prop)) && nudges(i, j);
     // Shadows and outlines are painted around the box, and the background of the page is everywhere.
-    const spills = changes.some(c => /^(box-shadow|text-shadow|filter|outline-(style|width|offset))$/.test(c.prop) || c.prop === 'outline-color' && e.styles['outline-style'] !== 'none'), wide = ([x, y, w, h]: Rect): Rect => spills ? [x - 12, y - 12, w + 24, h + 24] : [x, y, w, h], page = up < 0 && changes.some(c => c.prop.startsWith('html '));
-    const restyled = changes.length > 0 && (moved || page && !looksSame(a, [0, 0, a.width, a.height], b, [0, 0, b.width, b.height]) || pushes || o.seen !== e.seen || !looksSame(a, wide(o.rect), b, wide(e.rect))), reworded = o.text !== e.text && o.full !== e.full && (!restyled || o.seen && e.seen);
+    const spills = changes.some(c => /^(box-shadow|text-shadow|filter|outline-(style|width|offset))$/.test(c.prop) || c.prop === 'outline-color' && e.styles['outline-style'] !== 'none'), added = changes.some(c => c.prop.startsWith('::')), out = added ? 60 : spills ? 12 : 0, wide = ([x, y, w, h]: Rect): Rect => [x - out, y - out, w + 2 * out, h + 2 * out],
+      // A light grey in place of white is easy to miss in the picture, but the change is there.
+      eye = changes.some(c => /color|background|shadow|opacity|filter|^(fill|stroke)$/.test(c.prop)) ? 2 : 20, page = up < 0 && changes.some(c => c.prop.startsWith('html '));
+    const restyled = changes.length > 0 && (moved || page && !looksSame(a, [0, 0, a.width, a.height], b, [0, 0, b.width, b.height], 0, eye) || pushes || o.seen !== e.seen || !looksSame(a, wide(o.rect), b, wide(e.rect), 0, eye)), reworded = o.text !== e.text && o.full !== e.full && (!restyled || o.seen && e.seen);
     if (reworded) add('text', i, j, [{ prop: 'text', from: o.text, to: e.text }]); if (restyled) add('style', i, j, changes); // both are told, and what broke goes with the style
     if (!reworded && !restyled && e.seen && o.seen && (o.picture || ['svg', 'canvas', 'video', 'iframe'].includes(e.tag)) && (o.picture?.src !== e.picture?.src || Math.abs(o.rect[2] - e.rect[2]) < 0.6 && Math.abs(o.rect[3] - e.rect[3]) < 0.6) ) maybe.push([i, j]);
   });
@@ -216,4 +220,9 @@ export function group(results: Result[]): Entry[] {
 export function unstable(first: Shot, second: Shot): Set<number> {
   const m = match(first, second), out = new Set<number>(); for (const f of compare(first, second, undefined, m)) if (f.at.a >= 0) out.add(f.at.a);
   first.els.forEach((e, i) => { const o = second.els[m.toB[i]]; if (!o || o.text !== e.text || (e.tag === 'canvas' || e.tag === 'video' || e.tag === 'iframe' || e.tag === 'img') && !looksSame(first, e.rect, second, o.rect, 0.001)) out.add(i); }); return out;
+}
+/** What to leave out after a second look at each version: what varies in one of them, and what one lacks now but had, or gets, the other time. */
+export function noiseOf(a: Shot, b: Shot, a2: Shot, b2: Shot): Noise {
+  const n: Noise = { a: unstable(a, a2), b: unstable(b, b2) }, m = match(a, b), inB = match(a, b2), inA = match(b, a2);
+  m.toB.forEach((j, i) => { if (j < 0 && inB.toB[i] >= 0) n.a.add(i); }); m.toA.forEach((i, j) => { if (i < 0 && inA.toB[j] >= 0) n.b.add(j); }); return n;
 }

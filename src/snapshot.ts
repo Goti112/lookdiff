@@ -23,6 +23,8 @@ export function snapshot(viewWidth: number): El[] {
   const rgba = (c: string) => { let v = known.get(c); if (!v) { ink.clearRect(0, 0, 1, 1); ink.fillStyle = '#000'; ink.fillStyle = c; ink.fillRect(0, 0, 1, 1); known.set(c, v = [...ink.getImageData(0, 0, 1, 1).data]); } return v; };
   const light = ([r, g, b]: number[]) => { const f = (v: number) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  /** Very long texts are kept short, with a number that changes if anything in them does. */
+  const brief = (s: string) => { if (s.length <= 4000) return s; let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(h, 31) + s.charCodeAt(i) | 0; return `${s.slice(0, 4000)} #${h}`; };
   type Box = [number, number, number, number];
   const meet = (a: Box, b: Box): Box => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])], area = (b: Box) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
   const ALL: Box = [-1e6, -1e6, 1e6, 1e6], els: El[] = [], nodes: Element[] = [], index = new Map<Element, number>(), sx = scrollX, sy = scrollY;
@@ -41,9 +43,11 @@ export function snapshot(viewWidth: number): El[] {
     for (const p of PROPS) styles[p] = map.get(p)?.toString() ?? '';
     // Without a line, its color is that of the text and says nothing.
     if (styles['outline-style'] === 'none') styles['outline-color'] = styles['outline-width'] = ''; if (styles['text-decoration-line'] === 'none') styles['text-decoration-color'] = '';
+    const grown = e.getAttribute('data-lookdiff-box'); if (grown !== null) Object.assign(styles, JSON.parse(grown)); // it was let grow to take the picture
     const bar = e.getAttribute('data-lookdiff-bar'); if (bar !== null) styles.translate = bar; // it was moved to take the picture
     if (parent < 0) { const root = document.documentElement.computedStyleMap(); for (const p of ['background-color', 'background-image', 'background-size', 'background-position-x', 'background-position-y']) styles[`html ${p}`] = root.get(p)?.toString() ?? ''; }
-    for (const side of ['before', 'after']) { const q = getComputedStyle(e, '::' + side); if (q.content !== 'none' && q.content !== 'normal' && cs.display !== 'none') for (const p of ['content', 'color', 'background-color', 'background-image', 'display', 'opacity']) styles[`::${side} ${p}`] = q.getPropertyValue(p); }
+    for (const side of ['before', 'after']) { const q = getComputedStyle(e, '::' + side); if (q.content !== 'none' && q.content !== 'normal' && cs.display !== 'none') { for (const p of ['content', 'color', 'background-color', 'background-image', 'display', 'opacity', 'position', 'width', 'height', 'top', 'left', 'border-top-width', 'border-left-width', 'border-top-left-radius', 'box-shadow', 'transform', 'rotate', 'scale', 'translate']) styles[`::${side} ${p}`] = q.getPropertyValue(p); if (parseFloat(q.borderTopWidth)) styles[`::${side} border-top-color`] = q.borderTopColor; } }
+    for (const p in styles) if (styles[p].includes(location.origin)) styles[p] = styles[p].replaceAll(location.origin, ''); // the two versions have different addresses
     const clips = (v: string) => v === 'hidden' || v === 'clip', scrolls = (v: string) => v === 'auto' || v === 'scroll';
     const lines: Rect[] = [], spots: Box[] = []; let text = ''; if (e.shadowRoot) components = true;
     for (const n of shown(e)) if (n.nodeType === 3 && clean(n.nodeValue)) { text += ' ' + n.nodeValue; const g = document.createRange(); g.selectNodeContents(n); for (const q of g.getClientRects()) if (q.width > 0.5) { lines.push([q.left + sx, q.top + sy, q.width, q.height]); spots.push([q.left + sx, q.top + sy, q.right + sx, q.bottom + sy]); } }
@@ -61,11 +65,11 @@ export function snapshot(viewWidth: number): El[] {
       cut: visible && !tidy && shownText.length > 0 && shownText.some(s => area(meet(s, inner)) < area(s) * 0.85),
       crushed: visible && tops.some((t, k) => k > 0 && t - tops[k - 1] > 1 && t - tops[k - 1] < size * 0.72), sticksOut: visible && [box, ...spots].some(b => { const c = meet(b, meet(innerAny, any)); return area(c) > 4 && c[2] > viewWidth + 1; }),
     };
-    if (e instanceof HTMLImageElement) { const a = e.naturalWidth / e.naturalHeight, b = r.width / r.height; el.picture = { src: (e.currentSrc || e.src).replace(location.origin, ''), broken: e.complete && !e.naturalWidth && !!e.getAttribute('src'), stretched: cs.objectFit === 'fill' && r.width > 8 && r.height > 8 && Math.abs(Math.log(a / b)) > 0.12 }; }
+    if (e instanceof HTMLImageElement) { const px = (...l: string[]) => l.reduce((n, p) => n + parseFloat(cs.getPropertyValue(p)), 0), edge = cs.boxSizing === 'border-box', a = e.naturalWidth / e.naturalHeight, b = (px('width') - (edge ? px('padding-left', 'padding-right', 'border-left-width', 'border-right-width') : 0)) / (px('height') - (edge ? px('padding-top', 'padding-bottom', 'border-top-width', 'border-bottom-width') : 0)); el.picture = { src: (e.currentSrc || e.src).replace(location.origin, ''), broken: e.complete && !e.naturalWidth && !!e.getAttribute('src'), stretched: cs.objectFit === 'fill' && r.width > 8 && r.height > 8 && Math.abs(Math.log(a / b)) > 0.12 }; }
     if (LEAF.has(e.tagName)) el.text = clean(field(e));
     els.push(el); nodes.push(e); index.set(e, i);
     if (!LEAF.has(e.tagName)) for (const c of shown(e)) if (c instanceof Element) walk(c, i, inner, innerAny, gone);
-    el.full = LEAF.has(e.tagName) ? el.text : clean(components ? said(e) : e.textContent).slice(0, 4000); el.seen ||= els.some((c, k) => k > i && c.parent === i && c.seen);
+    el.full = LEAF.has(e.tagName) ? el.text : brief(clean(components ? said(e) : e.textContent)); el.seen ||= els.some((c, k) => k > i && c.parent === i && c.seen);
   };
   walk(document.body, -1, ALL, ALL, false);
 
@@ -76,13 +80,16 @@ export function snapshot(viewWidth: number): El[] {
   // What lies on top of each text and control, one screen at a time.
   const jobs = els.map((el, i) => ({ el, i, at: el.lines[0] ?? el.rect })).filter(j => j.el.seen && (j.el.lines.length || j.el.clickable || LEAF.has(nodes[j.i].tagName))).sort((a, b) => a.at[1] - b.at[1]);
   const bars = nodes.flatMap((e, i) => e.hasAttribute('data-lookdiff-bar') ? [{ e: e as HTMLElement, i, r: els[i].rect }] : []); for (const b of bars) b.e.style.pointerEvents = 'none';
+  // What lets clicks through is on top all the same, but it has to be asked for. It only covers if nothing shows through it.
+  const mute = new Map<Element, string | null>(); for (const e of nodes) if (getComputedStyle(e).pointerEvents === 'none' && !bars.some(b => holds(b.e, e))) mute.set(e, e.getAttribute('style')); for (const e of mute.keys()) (e as HTMLElement).style.setProperty('pointer-events', 'auto', 'important');
+  const thick = (e: Element) => { if (rgba(getComputedStyle(e).backgroundColor)[3] <= 229 || getComputedStyle(e).mixBlendMode !== 'normal') return false; let o = 1; for (let u: Element | null = e; u; u = above(u)) o *= +getComputedStyle(u).opacity; return o > 0.9; };
   for (const { el, i, at } of jobs) {
     const x = at[0] + at[2] / 2, y = at[1] + at[3] / 2, me = nodes[i]; if (x < 0 || x >= viewWidth || y < 0) continue;
     const bar = bars.find(b => !holds(b.e, me) && x > b.r[0] && x < b.r[0] + b.r[2] && y > b.r[1] && y < b.r[1] + b.r[3]); if (bar && rgba(getComputedStyle(bar.e).backgroundColor)[3] > 229) { el.under = { by: bar.i, opaque: true, bar: true }; continue; }
     if (y - scrollY < innerHeight * 0.25 || y - scrollY > innerHeight * 0.75) scrollTo({ top: y - innerHeight / 2, behavior: 'instant' });
-    const stack = pile(me, x - scrollX, y - scrollY), pos = stack.indexOf(me), solid = (e: Element) => { const s = getComputedStyle(e); return LEAF.has(e.tagName) && e.tagName !== 'INPUT' || s.backgroundImage !== 'none' || rgba(s.backgroundColor)[3] > 229; };
+    const stack = pile(me, x - scrollX, y - scrollY), pos = stack.indexOf(me), solid = (e: Element) => { if (mute.has(e)) return thick(e); const s = getComputedStyle(e); return LEAF.has(e.tagName) && e.tagName !== 'INPUT' || s.backgroundImage !== 'none' || rgba(s.backgroundColor)[3] > 229; };
     const top = stack[0]; if (!top) continue;
-    const over = stack.slice(0, pos < 0 ? 0 : pos).filter(e => !holds(me, e) && !holds(e, me)), first = over.find(solid) ?? over[0];
+    const over = stack.slice(0, pos < 0 ? 0 : pos).filter(e => !holds(me, e) && !holds(e, me) && (!mute.has(e) || thick(e))), first = over.find(solid) ?? over[0];
     if (first && !first.closest('nextjs-portal')) { const up = (e: Element | null): number => e ? index.get(e) ?? up(above(e)) : -1; el.under = { by: up(first), opaque: solid(first) }; }
     if (el.lines.length && pos >= 0) {
       let bg: number[] | undefined = [255, 255, 255, 255];
@@ -90,5 +97,5 @@ export function snapshot(viewWidth: number): El[] {
       const c = rgba(getComputedStyle(me).color); if (bg && c[3] > 229 && !/text/.test(getComputedStyle(me).backgroundClip)) { const [p, q] = [light(c), light(bg)]; el.contrast = (Math.max(p, q) + 0.05) / (Math.min(p, q) + 0.05); }
     }
   }
-  for (const b of bars) b.e.style.pointerEvents = ''; scrollTo({ top: sy, behavior: 'instant' }); return els;
+  for (const b of bars) b.e.style.pointerEvents = ''; for (const [e, was] of mute) if (was === null) e.removeAttribute('style'); else e.setAttribute('style', was); scrollTo({ top: sy, behavior: 'instant' }); return els;
 }

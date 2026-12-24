@@ -40,6 +40,18 @@ test('code made again by a tool reaches both versions', { timeout: 60_000 }, asy
   put('.gitignore', 'node_modules\n.env.local\ngen\n'); put('gen/deep/client.js', '1'); put('node_modules/.prisma/client/index.js', '1'); const { before, after } = copies(), all = () => [before, after].map(c => readFileSync(join(c.dir, 'gen/deep/client.js'), 'utf8') + readFileSync(join(c.dir, 'node_modules/.prisma/client/index.js'), 'utf8')); await Promise.all([before.start(), after.start()]);
   try { expect(all()).toEqual(['11', '11']); put('gen/deep/client.js', 'two'); expect(await Promise.all([before.refresh(), after.refresh()])).toEqual([true, true]); expect(all()).toEqual(['two1', 'two1']); put('node_modules/.prisma/client/index.js', 'two'); await Promise.all([before.refresh(), after.refresh()]); expect(all()).toEqual(['twotwo', 'twotwo']); expect(await Promise.all([before.refresh(), after.refresh()])).toEqual([false, false]); } finally { before.stop(); after.stop(); }
 });
+test('settings written in the dev script', () => {
+  const read = (dev: string) => { put('package.json', JSON.stringify({ name: 'app', scripts: { dev }, devDependencies: { vite: '1' } })); return lib.inspect(dir, 'HEAD'); };
+  expect(read('cross-env VITE_A=http://x:1 VITE_B="two words" vite --mode one')).toMatchObject({ env: { VITE_A: 'http://x:1', VITE_B: 'two words' }, flags: ['--mode', 'one'], warnings: [] });
+  expect(read('tsc && A=1 PORT=3000 npx vite').env).toEqual({ A: '1' }); expect(read('vite')).toMatchObject({ env: {}, warnings: [] }); expect(read('dotenv -e .env.dev -- vite').warnings.join()).toContain('dotenv');
+});
+test('a new dev script is used when checking again', { timeout: 30_000 }, async () => {
+  const script = (dev: string) => { put('package.json', JSON.stringify({ name: 'app', scripts: { dev }, devDependencies: { vite: '1' } })); return lib.inspect(dir, 'HEAD'); }; put('node_modules/.bin/vite', `#!/usr/bin/env node\nrequire('http').createServer((q,r)=>r.end(process.env.X+process.argv.slice(2,4).join())).listen(+process.argv[process.argv.indexOf('--port')+1],'localhost')`);
+  const c = new lib.Copy(script('X=1 vite --mode one'), 'after'); await c.start(); try { expect(await ask(c)).toBe('1--mode,one'); expect(await c.refresh(script('X=2 vite --mode two'))).toBe(true); expect(await ask(c)).toBe('2--mode,two'); } finally { c.stop(); }
+});
+test('an app that sends its home page round again with a cookie has started', { timeout: 10_000 }, async () => {
+  put('node_modules/.bin/vite', `#!/usr/bin/env node\nrequire('http').createServer((q,r)=>r.writeHead(302,{location:'/'}).end()).listen(+process.argv[process.argv.indexOf('--port')+1],'localhost')`); const { after } = copies(); try { await after.start(); } finally { after.stop(); }
+});
 test('checking again brings over settings and dependencies to both versions, and revives a dead one', { timeout: 60_000 }, async () => {
   const { before, after } = copies(), both = () => Promise.all([ask(before), ask(after)]), refresh = () => Promise.all([before.refresh(), after.refresh()]); await Promise.all([before.start(), after.start()]);
   try {
