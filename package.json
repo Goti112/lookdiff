@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "author": "Goti112",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Goti112/lookdiff.git"
+  },
   "description": "git diff, but for what your app looks like.",
   "engines": {
     "node": ">=20.12"

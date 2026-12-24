@@ -1,6 +1,7 @@
 import { createServer, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Browser } from 'playwright-core';
+import type { Login } from '../src/login.ts';
 import type { Copy } from '../src/project.ts';
 import { type Report, Session } from '../src/session.ts';
 
@@ -15,8 +16,8 @@ export async function site(pages: Pages) {
 }
 
 /** What lookdiff finds between two sites. */
-export async function check(browser: Browser, before: Pages, after: Pages, o: { pages?: string[]; max?: number } = { pages: ['/'] }): Promise<Report> {
+export async function check(browser: Browser, before: Pages, after: Pages, o: { pages?: string[]; max?: number; login?: Login } = { pages: ['/'] }): Promise<Report> {
   const [a, b] = await Promise.all([site(before), site(after)]);
-  try { return await new Session({ browsers: [browser], before: a as unknown as Copy, after: b as unknown as Copy, pages: o.pages, max: o.max ?? 20, say: () => {} }).check(); } finally { a.close(); b.close(); }
+  try { return await new Session({ browsers: [browser], before: a as unknown as Copy, after: b as unknown as Copy, pages: o.pages, max: o.max ?? 20, login: o.login, say: () => {} }).check(); } finally { a.close(); b.close(); }
 }
 export const titles = (r: Report) => r.entries.map(e => `${e.kind}: ${e.title}`);

@@ -2,6 +2,7 @@ import { availableParallelism } from 'node:os';
 import type { Browser } from 'playwright-core';
 import { capture, type Outside, type View } from './capture.ts';
 import { compare, type Entry, type Finding, group, type Noise, noiseOf, type Result, unstable } from './compare.ts';
+import type { Login } from './login.ts';
 import { type Copy, Problem } from './project.ts';
 import type { Shot } from './snapshot.ts';
 
@@ -27,9 +28,9 @@ async function each<T>(list: T[], f: (t: T) => Promise<void>) { const q = [...li
 export class Session {
   private now = new Date(); private outside: Outside = new Map(); private old = new Map<string, Shot>();
   private turn = 0;
-  private o: { browsers: Browser[]; before: Copy; after: Copy; pages?: string[]; max: number; say: (text: string) => void };
+  private o: { browsers: Browser[]; before: Copy; after: Copy; pages?: string[]; max: number; login?: Login; say: (text: string) => void };
   constructor(o: Session['o']) { this.o = o; }
-  private async take(side: 'before' | 'after', page: string, view: View): Promise<Shot> { const look = () => capture(this.o.browsers[this.turn++ % this.o.browsers.length], this.o[side].url + page, view === 'mobile' ? 'mobile' : 'desktop', this.now, this.outside), s = await look().catch(look); return view === 'dark' ? s.dark ?? s : s; }
+  private async take(side: 'before' | 'after', page: string, view: View): Promise<Shot> { const look = () => capture(this.o.browsers[this.turn++ % this.o.browsers.length], this.o[side].url + page, view === 'mobile' ? 'mobile' : 'desktop', this.now, this.outside, this.o.login), s = await look().catch(look); return view === 'dark' ? s.dark ?? s : s; }
   /** The commit to compare with is another one now. */
   rebase(before: Copy) { this.o.before = before; this.old.clear(); }
 

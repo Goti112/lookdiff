@@ -1,5 +1,6 @@
 import { type Browser, chromium, type LaunchOptions, type Request } from 'playwright-core';
 import { PNG } from 'pngjs';
+import { at, type Login } from './login.ts';
 import { Problem } from './project.ts';
 import { type Shot, snapshot } from './snapshot.ts';
 
@@ -46,8 +47,8 @@ const tidy = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '').replace(/(?:file:\/
 const AGAIN = 'the page has loaded again';
 
 /** The same page always gives the same picture: the clock stands still, chance is fixed and nothing moves. */
-export async function capture(browser: Browser, url: string, view: 'desktop' | 'mobile', now = new Date(), outside: Outside = new Map()): Promise<Shot> {
-  const size = VIEWS[view], context = await browser.newContext({ ...size, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', ignoreHTTPSErrors: true, colorScheme: 'light', serviceWorkers: 'block' }), errors: string[] = []; let partial = false;
+export async function capture(browser: Browser, url: string, view: 'desktop' | 'mobile', now = new Date(), outside: Outside = new Map(), login?: Login): Promise<Shot> {
+  const size = VIEWS[view], context = await browser.newContext({ ...size, storageState: login && at(login, new URL(url).origin), locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', ignoreHTTPSErrors: true, colorScheme: 'light', serviceWorkers: 'block' }), errors: string[] = []; let partial = false;
   try {
     const home = new URL(url).origin;
     // Nothing is sent to the app, but for Next asking itself which file an error is in.

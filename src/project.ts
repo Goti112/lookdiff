@@ -48,7 +48,7 @@ export function inspect(from: string, base: string, evenIfClean = false): Projec
   return { dir, name: pkg.name || basename(dir), framework, flags, env, commit, short: commit.slice(0, 7), prefix, warnings };
 }
 
-const HOME = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'lookdiff'), RUN = join(HOME, `run-${process.pid}`), kids = new Set<ChildProcess>();
+export const HOME = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'lookdiff'); const RUN = join(HOME, `run-${process.pid}`), kids = new Set<ChildProcess>();
 const kill = (kid: ChildProcess) => { kids.delete(kid); try { process.kill(-kid.pid!, 'SIGKILL'); } catch { /* already gone */ } };
 /** Stops what was started and deletes the copies. Safe to call twice. */
 export function cleanUp() { for (const k of [...kids]) kill(k); rmSync(RUN, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
