@@ -1,0 +1,40 @@
+import type { Browser } from 'playwright-core';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { capture, open } from '../src/capture.ts';
+import { compare } from '../src/compare.ts';
+import { html } from './helpers.ts';
+
+// Changes anyone would see, which must never end in "Everything looks the same".
+let browser: Browser; const now = new Date('2026-01-15T12:00:00Z');
+beforeAll(async () => { browser = await open(); }); afterAll(() => browser.close());
+const shot = (page: string) => capture(browser, 'data:text/html;charset=utf-8,' + encodeURIComponent(page), 'desktop', now);
+const says = async (a: string, b: string) => { const [x, y] = await Promise.all([shot(a), shot(b)]); return compare(x, y).map(f => `${f.kind}: ${f.says}`); };
+
+describe.concurrent('styles', { timeout: 30_000 }, () => {
+  const p = '<p>Before it</p><p class=x>Some words here</p><p>After it</p>';
+  for (const css of ['rotate:3deg', 'scale:1.5', 'translate:30px 0', 'outline:4px solid red', 'text-shadow:0 0 6px red', 'clip-path:inset(0 90% 0 0)', 'text-indent:40px', 'word-spacing:20px', 'box-shadow:0 0 0 4px red'])
+    test(css, async () => expect(await says(html(p, '.x{width:300px}'), html(p, `.x{width:300px;${css}}`))).toEqual([expect.stringMatching(/^style: “Some words here”/)]));
+  for (const [css, more] of [['background-size:10px 10px', 'background-image:linear-gradient(red,blue)'], ['background-position:20px 9px', 'background-image:linear-gradient(red,blue);background-size:40px 18px'], ['text-decoration-color:red', 'text-decoration:underline 4px blue']])
+    test(css, async () => expect(await says(html(p, `.x{${more}}`), html(p, `.x{${more};${css}}`))).toEqual([expect.stringMatching(/^style: “Some words here”/)]));
+  test('something lookdiff has no name for is still told', async () => expect(await says(html('<ul><li>One</li><li>Two</li></ul>'), html('<ul><li>One</li><li>Two</li></ul>', 'li::marker{color:red;font-size:40px;line-height:0}'))).not.toEqual([]));
+  test('the background of the whole page', async () => expect(await says(html('<p>Hello</p>', 'html{background:#fff}'), html('<p>Hello</p>', 'html{background:#f00}'))).toEqual([expect.stringMatching(/^style: .*changed color/)]));
+  test('the background around a body that has its own', async () => expect(await says(html('<p>Hello</p>', 'html{background:#fff}body{background:#eee}'), html('<p>Hello</p>', 'html{background:#f00}body{background:#eee}'))).toHaveLength(1));
+  test('a centred bar at the bottom stays centred, and does not count as changed when the page grows', async () => {
+    const page = (h: number) => html(`<p class=t style="height:${h}px">Long</p><nav style="position:fixed;bottom:0;left:50%;translate:-50% 0;width:200px;height:40px;background:#fff">Home</nav>`), [a, b] = await Promise.all([shot(page(1500)), shot(page(1700))]);
+    expect(a.els.find(e => e.tag === 'nav')!.rect[0]).toBe(540); expect(compare(a, b).map(f => f.name)).toEqual(['“Long”']);
+  });
+});
+describe.concurrent('form fields', { timeout: 30_000 }, () => {
+  test('a placeholder', async () => expect(await says(html('<input placeholder="Your email">'), html('<input placeholder="Your name">'))).toEqual([expect.stringMatching(/^text: /)]));
+  test('a placeholder that lost its value is broken', async () => expect(await says(html('<input placeholder="Your email">'), html('<input placeholder="undefined">'))).toEqual([expect.stringMatching(/^junk: /)]));
+  test('a value', async () => expect(await says(html('<input type=submit value="Buy it">'), html('<input type=submit value="Sell">'))).not.toEqual([]));
+  test('the chosen option', async () => expect(await says(html('<select><option selected>One<option>Two</select>'), html('<select><option>One<option selected>Two</select>'))).toEqual([expect.stringMatching(/^text: /)]));
+  test('a ticked box', async () => expect(await says(html('<input type=checkbox>'), html('<input type=checkbox checked>'))).toHaveLength(1));
+  test('what a frame shows', async () => expect(await says(html('<iframe srcdoc="<body bgcolor=red>"></iframe>'), html('<iframe srcdoc="<body bgcolor=blue>"></iframe>'))).toEqual([expect.stringMatching(/^picture: /)]));
+});
+describe.concurrent('web components', { timeout: 30_000 }, () => {
+  const card = (inside: string, light = '') => html(`<x-card>${light}</x-card><script>customElements.define('x-card',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML=${JSON.stringify(inside)}}})</script>`);
+  test('their text', async () => expect(await says(card('<p>Shadow red</p>'), card('<p>Shadow blue</p>'))).toEqual([expect.stringMatching(/^text: “Shadow blue”/)]));
+  test('their styles', async () => expect(await says(card('<style>p{color:red}</style><p>Shadow</p>'), card('<style>p{color:blue}</style><p>Shadow</p>'))).toEqual([expect.stringMatching(/^style: “Shadow” changed color/)]));
+  test('what is put into them is told once', async () => expect(await says(card('<div><slot></slot></div>', '<b>One</b>'), card('<div><slot></slot></div>', '<b>Two</b>'))).toEqual([expect.stringMatching(/^text: “Two”/)]));
+});

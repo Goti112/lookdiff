@@ -10,13 +10,14 @@ export interface El {
   under?: { by: number; opaque: boolean; /** A bar fixed to the bottom, seen at the end of the page. */ bar?: boolean };
   contrast?: number; cut: boolean; crushed: boolean; sticksOut: boolean;
 }
-export interface Shot { els: El[]; width: number; height: number; status: number; /** The code of the app fails here. */ error?: string; /** Longer than what fits in the picture. */ long: boolean; /** The same page in dark mode, if it has one. */ dark?: Shot; /** Where it ended up, and where it links to. */ path: string; links: string[]; png: Uint8Array; /** Decoded when first needed; `drop` lets go of them. */ readonly pixels: { w: number; h: number; data: Uint8Array }; drop(): void }
+export interface Shot { els: El[]; width: number; height: number; status: number; /** The code of the app fails here. */ error?: string; /** A file from another site could not be fetched. */ partial?: boolean; /** Longer than what fits in the picture. */ long: boolean; /** The same page in dark mode, if it has one. */ dark?: Shot; /** Where it ended up, and where it links to. */ path: string; links: string[]; png: Uint8Array; /** Decoded when first needed; `drop` lets go of them. */ readonly pixels: { w: number; h: number; data: Uint8Array }; drop(): void }
 
 /** Runs inside the page: it cannot use anything from outside. */
 export function snapshot(viewWidth: number): El[] {
   const PROPS = ('display position visibility opacity color background-color background-image font-size font-weight font-family font-style line-height letter-spacing text-align text-transform text-decoration-line white-space overflow-x overflow-y width height min-width min-height max-width max-height ' +
     'padding-top padding-right padding-bottom padding-left margin-top margin-right margin-bottom margin-left top right bottom left flex-direction flex-wrap flex-grow flex-shrink flex-basis align-items align-self justify-content row-gap column-gap grid-template-columns grid-template-rows grid-column-start grid-column-end order float ' +
-    'border-top-width border-right-width border-bottom-width border-left-width border-top-color border-right-color border-bottom-color border-left-color border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius box-shadow transform object-fit fill stroke filter').split(' ');
+    'border-top-width border-right-width border-bottom-width border-left-width border-top-color border-right-color border-bottom-color border-left-color border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius box-shadow transform object-fit fill stroke filter ' +
+    'rotate scale translate outline-style outline-width outline-color outline-offset text-shadow clip-path background-size background-position-x background-position-y text-decoration-color text-indent word-spacing backdrop-filter').split(' ');
   const SKIP = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT', 'NEXTJS-PORTAL', 'VITE-ERROR-OVERLAY', 'BR', 'WBR']), LEAF = new Set(['svg', 'IMG', 'VIDEO', 'CANVAS', 'IFRAME', 'SELECT', 'INPUT', 'TEXTAREA']);
   const ink = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })!, known = new Map<string, number[]>();
   const rgba = (c: string) => { let v = known.get(c); if (!v) { ink.clearRect(0, 0, 1, 1); ink.fillStyle = '#000'; ink.fillStyle = c; ink.fillRect(0, 0, 1, 1); known.set(c, v = [...ink.getImageData(0, 0, 1, 1).data]); } return v; };
@@ -26,15 +27,26 @@ export function snapshot(viewWidth: number): El[] {
   const meet = (a: Box, b: Box): Box => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])], area = (b: Box) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
   const ALL: Box = [-1e6, -1e6, 1e6, 1e6], els: El[] = [], nodes: Element[] = [], index = new Map<Element, number>(), sx = scrollX, sy = scrollY;
 
+  /** What is inside an element as it is shown: a web component shows its own content, and puts what it was given in its slots. */
+  const inside = (e: Element): Node[] => [...(e.shadowRoot ?? e).childNodes], shown = (e: Element) => { const given = e instanceof HTMLSlotElement ? e.assignedNodes() : []; return given.length ? given : inside(e); };
+  const said = (n: Node): string => !(n instanceof Element) ? n.nodeType === 3 ? n.nodeValue ?? '' : '' : SKIP.has(n.tagName) ? '' : LEAF.has(n.tagName) ? n.textContent ?? '' : shown(n).map(said).join('');
+  /** The words in a form field are not text of the page, but they are read all the same. */
+  const field = (e: Element) => e instanceof HTMLSelectElement ? [...e.selectedOptions].map(o => o.label).join(', ') : e instanceof HTMLTextAreaElement ? e.value || e.placeholder : !(e instanceof HTMLInputElement) || e.type === 'hidden' ? '' : /^(checkbox|radio)$/.test(e.type) ? e.checked ? '✓' : '' : e.type === 'password' ? '•'.repeat(e.value.length) || e.placeholder : e.value || e.placeholder;
+  let components = false;
+
   /** `hard` is what cannot be seen at all; `any` also counts areas that scroll. */
   const walk = (e: Element, parent: number, hard: Box, any: Box, faded: boolean) => {
     if (SKIP.has(e.tagName)) return;
     const cs = getComputedStyle(e), map = e.computedStyleMap(), r = e.getBoundingClientRect(), box: Box = [r.left + sx, r.top + sy, r.right + sx, r.bottom + sy], styles: Record<string, string> = {};
     for (const p of PROPS) styles[p] = map.get(p)?.toString() ?? '';
+    // Without a line, its color is that of the text and says nothing.
+    if (styles['outline-style'] === 'none') styles['outline-color'] = styles['outline-width'] = ''; if (styles['text-decoration-line'] === 'none') styles['text-decoration-color'] = '';
+    const bar = e.getAttribute('data-lookdiff-bar'); if (bar !== null) styles.translate = bar; // it was moved to take the picture
+    if (parent < 0) { const root = document.documentElement.computedStyleMap(); for (const p of ['background-color', 'background-image', 'background-size', 'background-position-x', 'background-position-y']) styles[`html ${p}`] = root.get(p)?.toString() ?? ''; }
     for (const side of ['before', 'after']) { const q = getComputedStyle(e, '::' + side); if (q.content !== 'none' && q.content !== 'normal' && cs.display !== 'none') for (const p of ['content', 'color', 'background-color', 'background-image', 'display', 'opacity']) styles[`::${side} ${p}`] = q.getPropertyValue(p); }
     const clips = (v: string) => v === 'hidden' || v === 'clip', scrolls = (v: string) => v === 'auto' || v === 'scroll';
-    const lines: Rect[] = [], spots: Box[] = []; let text = '';
-    for (const n of e.childNodes) if (n.nodeType === 3 && clean(n.nodeValue)) { text += ' ' + n.nodeValue; const g = document.createRange(); g.selectNodeContents(n); for (const q of g.getClientRects()) if (q.width > 0.5) { lines.push([q.left + sx, q.top + sy, q.width, q.height]); spots.push([q.left + sx, q.top + sy, q.right + sx, q.bottom + sy]); } }
+    const lines: Rect[] = [], spots: Box[] = []; let text = ''; if (e.shadowRoot) components = true;
+    for (const n of shown(e)) if (n.nodeType === 3 && clean(n.nodeValue)) { text += ' ' + n.nodeValue; const g = document.createRange(); g.selectNodeContents(n); for (const q of g.getClientRects()) if (q.width > 0.5) { lines.push([q.left + sx, q.top + sy, q.width, q.height]); spots.push([q.left + sx, q.top + sy, q.right + sx, q.bottom + sy]); } }
     const own = (b: Box): Box => { const o: Box = [...b]; if (clips(cs.overflowX)) { o[0] = Math.max(o[0], box[0]); o[2] = Math.min(o[2], box[2]); } if (clips(cs.overflowY)) { o[1] = Math.max(o[1], box[1]); o[3] = Math.min(o[3], box[3]); } return o; };
     const inner = own(hard); let innerAny = own(any); if (scrolls(cs.overflowX) || scrolls(cs.overflowY)) innerAny = meet(innerAny, box);
     const gone = faded || cs.opacity === '0', visible = !gone && cs.visibility === 'visible' && cs.display !== 'none', size = parseFloat(cs.fontSize), tidy = cs.textOverflow === 'ellipsis' || cs.webkitLineClamp !== 'none';
@@ -50,9 +62,10 @@ export function snapshot(viewWidth: number): El[] {
       crushed: visible && tops.some((t, k) => k > 0 && t - tops[k - 1] > 1 && t - tops[k - 1] < size * 0.72), sticksOut: visible && [box, ...spots].some(b => { const c = meet(b, meet(innerAny, any)); return area(c) > 4 && c[2] > viewWidth + 1; }),
     };
     if (e instanceof HTMLImageElement) { const a = e.naturalWidth / e.naturalHeight, b = r.width / r.height; el.picture = { src: (e.currentSrc || e.src).replace(location.origin, ''), broken: e.complete && !e.naturalWidth && !!e.getAttribute('src'), stretched: cs.objectFit === 'fill' && r.width > 8 && r.height > 8 && Math.abs(Math.log(a / b)) > 0.12 }; }
+    if (LEAF.has(e.tagName)) el.text = clean(field(e));
     els.push(el); nodes.push(e); index.set(e, i);
-    if (!LEAF.has(e.tagName)) for (const c of e.children) walk(c, i, inner, innerAny, gone);
-    el.full = LEAF.has(e.tagName) ? '' : clean(e.textContent).slice(0, 4000); el.seen ||= els.some((c, k) => k > i && c.parent === i && c.seen);
+    if (!LEAF.has(e.tagName)) for (const c of shown(e)) if (c instanceof Element) walk(c, i, inner, innerAny, gone);
+    el.full = LEAF.has(e.tagName) ? el.text : clean(components ? said(e) : e.textContent).slice(0, 4000); el.seen ||= els.some((c, k) => k > i && c.parent === i && c.seen);
   };
   walk(document.body, -1, ALL, ALL, false);
 

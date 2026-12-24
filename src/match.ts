@@ -12,6 +12,7 @@ function alike(a: El, b: El): number {
 
 export function match(a: Pick<Shot, 'els'>, b: Pick<Shot, 'els'>): Match {
   const A = a.els, B = b.els, toB = new Int32Array(A.length).fill(-1), toA = new Int32Array(B.length).fill(-1), pair = (i: number, j: number) => { toB[i] = j; toA[j] = i; };
+  if (!A.length || !B.length) return { toB, toA }; // an error leaves nothing to match
   const children = (els: El[]) => { const c: number[][] = els.map(() => []); els.forEach((e, i) => { if (e.parent >= 0) c[e.parent].push(i); }); return c; }, kidsA = children(A), kidsB = children(B);
   const same = (count: number) => {
     const read = (els: El[], done: Int32Array) => { const m = new Map<string, number[]>(); els.forEach((e, i) => { const k = e.full || e.picture?.src || e.label; if (k && done[i] < 0) { const key = e.tag + '|' + k; m.get(key)?.push(i) ?? m.set(key, [i]); } }); return m; }, mb = read(B, toA);

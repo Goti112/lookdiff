@@ -42,7 +42,7 @@ function print(r: Report, seconds: number) {
 }
 
 async function main() {
-  let args; try { args = parseArgs({ allowNegative: true, options: { base: { type: 'string', default: 'HEAD' }, pages: { type: 'string' }, max: { type: 'string', default: '20' }, open: { type: 'boolean', default: true }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } }).values; } catch (e) { throw new Problem((e as Error).message.split('.')[0] + '.', 'See the options with: lookdiff --help'); }
+  let args; try { args = parseArgs({ options: { base: { type: 'string', default: 'HEAD' }, pages: { type: 'string' }, max: { type: 'string', default: '20' }, 'no-open': { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } }).values; } catch (e) { throw new Problem((e as Error).message.split('.')[0] + '.', 'See the options with: lookdiff --help'); }
   if (args.help) return console.log(HELP); if (args.version) return console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   const max = Number(args.max); if (!Number.isInteger(max) || max < 1) throw new Problem('--max needs a whole number, like --max 10.'); const pages = args.pages?.split(',').map(p => p.trim()).filter(Boolean).map(p => p.startsWith('/') ? p : '/' + p); if (pages && !pages.length) throw new Problem('--pages needs at least one page, like --pages /,/about.');
   const base = args.base; let project = inspect(process.cwd(), base); line(); line(`${paint('bold', project.name)} · your changes vs ${base === 'HEAD' ? 'the last commit' : base} ${paint('dim', `(${project.short})`)}`); for (const w of project.warnings) line(paint('yellow', `! ${w}`));
@@ -56,12 +56,12 @@ async function main() {
 
   let busy = false; const again = async () => {
     if (busy) return; busy = true; site.working(true); const t = performance.now();
-    try { say('Bringing over your changes'); const files = after.sync(); if (files.some(f => /^(package\.json|\.env.*|[\w-]+\.config\.\w+|tsconfig.*)$/.test(f))) { after.stop(); await after.start(); } else if (files.length) await new Promise(r => setTimeout(r, 1000));
-      const now = inspect(process.cwd(), base, true); if (now.commit !== project.commit) { say(`Now comparing with ${now.short}`); before.stop(); before = new Copy(now, 'before'); await before.start(); session.rebase(before); } project = now; report = await session.check(); site.show(report, project); print(report, (performance.now() - t) / 1000); }
+    try { say('Bringing over your changes'); const now = inspect(process.cwd(), base, true), other = now.commit !== project.commit; if (other) { say(`Now comparing with ${now.short}`); before.stop(); before = new Copy(now, 'before'); }
+      const ready = await Promise.allSettled([(other ? before.start().then(() => true) : before.refresh()).then(anew => { if (anew) session.rebase(before); }), after.refresh()]); for (const r of ready) if (r.status === 'rejected') throw r.reason; project = now; report = await session.check(); site.show(report, project); print(report, (performance.now() - t) / 1000); }
     catch (e) { wipe(); site.working(false); complain(e); } busy = false; hint();
   };
   const site = await serve(project, base, () => void again()), hint = () => line(`Report at ${paint('cyan', site.url)}  ${paint('dim', 'Enter: check again · Ctrl+C: close')}`); site.show(report, project);
-  if (args.open) { const [cmd, ...rest] = process.platform === 'darwin' ? ['open', site.url] : ['xdg-open', site.url]; spawn(cmd, rest, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } hint();
+  if (!args['no-open']) { const [cmd, ...rest] = process.platform === 'darwin' ? ['open', site.url] : ['xdg-open', site.url]; spawn(cmd, rest, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } hint();
   createInterface({ input: process.stdin }).on('line', () => void again());
 }
 function complain(e: unknown) { wipe(); if (e instanceof Problem) { line(); line(paint(['red', 'bold'], e.message)); if (e.hint) for (const l of e.hint.split('\n')) line(paint('dim', l)); line(); } else { line(); line(paint(['red', 'bold'], 'Something went wrong in lookdiff itself.')); console.error(e); } }

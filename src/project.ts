@@ -1,8 +1,8 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 /** Something the person can fix: shown without a stack. */
 export class Problem extends Error { hint: string; code: number; constructor(message: string, hint = '', code = 2) { super(message); this.hint = hint; this.code = code; } }
@@ -56,31 +56,64 @@ function clone(from: string, to: string) {
   try { execFileSync('cp', process.platform === 'darwin' ? ['-Rc', from, to] : ['-a', '--reflink=auto', from, to], { stdio: 'ignore' }); } catch { rmSync(to, { recursive: true, force: true }); cpSync(from, to, { recursive: true, verbatimSymlinks: true }); }
 }
 
+const isLink = (path: string) => { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } };
+/** What tells one version of a file from another. Links to folders go by where they point. */
+function markOf(path: string): string | undefined { try { const s = statSync(path); return s.isFile() ? `${s.mtimeMs}:${s.size}` : isLink(path) ? readlinkSync(path) : undefined; } catch { return undefined; } }
+/** Copies a file, or a link as a link. One that leaves the app would point nowhere from the copy, so its file is copied, or its folder linked from where it is. */
+function bring(app: string, copy: string, f: string) {
+  const from = join(app, f), to = join(copy, f), link = isLink(from); if (link || isLink(to)) rmSync(to, { recursive: true, force: true }); mkdirSync(dirname(to), { recursive: true }); if (!link) return cpSync(from, to);
+  const target = resolve(dirname(from), readlinkSync(from)), way = relative(app, target); if (way.split('/')[0] !== '..' && !isAbsolute(way)) return symlinkSync(relative(dirname(from), target) || '.', to);
+  if (statSync(target).isFile()) cpSync(realpathSync(target), to); else symlinkSync(target, to);
+}
+/** Changes when something is installed. */
+function installed(modules: string): string {
+  const at = (f: string) => { try { return statSync(join(modules, f)).mtimeMs; } catch { return 0; } }, list = (d: string) => { try { return readdirSync(join(modules, d)); } catch { return []; } };
+  return JSON.stringify([['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml'].map(at), list('').filter(d => !d.startsWith('.')).flatMap(d => d.startsWith('@') ? list(d).map(p => `${d}/${p}`) : d).sort()]);
+}
+
 export type Side = 'before' | 'after';
 export class Copy {
-  readonly dir: string; url = ''; private kid?: ChildProcess; private log = ''; private seen = new Map<string, string>(); private p: Project; private side: Side;
+  readonly dir: string; url = ''; private kid?: ChildProcess; private log = ''; private seen = new Map<string, string>(); private p: Project; private side: Side; private alive = false; private modules = ''; private settings = new Map<string, string>();
   constructor(p: Project, side: Side) {
     this.p = p; this.side = side; const root = join(RUN, side); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); this.dir = join(root, p.prefix); mkdirSync(this.dir, { recursive: true });
     if (side === 'before') {
       // Through an index of its own: the repository is only read.
       const env = { GIT_INDEX_FILE: join(RUN, 'index') }; git(p.dir, ['read-tree', p.commit], env); git(p.dir, ['checkout-index', '-z', '--stdin', '-q', `--prefix=${root}/`], env, git(p.dir, ['ls-files', '-z', '--', '.'], env));
+      for (const f of names(git(p.dir, ['ls-files', '-z', '--', '.'], env))) if (isLink(join(this.dir, f)) && !existsSync(join(this.dir, f)) && isLink(join(p.dir, f)) && existsSync(join(p.dir, f)) && readlinkSync(join(p.dir, f)) === readlinkSync(join(this.dir, f))) bring(p.dir, this.dir, f);
     } else this.sync();
-    clone(join(p.dir, 'node_modules'), join(this.dir, 'node_modules')); for (const d of ['.vite', '.cache']) rmSync(join(this.dir, 'node_modules', d), { recursive: true, force: true });
+    this.install();
     // Settings and generated code that git ignores, which the app may need to start.
     for (const f of names(git(p.dir, ['ls-files', '-oiz', '--exclude-standard', '--directory', '--', '.']))) { const path = f.replace(/\/$/, ''); if (!path.split('/').some(s => HEAVY.test(s)) && !existsSync(join(this.dir, path))) clone(join(p.dir, path), join(this.dir, path)); }
+    this.configure();
+  }
+  /** Copies the dependencies if they are not the ones it has. They may be a link to a folder somewhere else, which is not to be touched. */
+  private install(): boolean {
+    const from = join(this.p.dir, 'node_modules'), to = join(this.dir, 'node_modules'), now = installed(from); if (now === this.modules) return false;
+    this.stop(); rmSync(to, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); clone(realpathSync(from), to); for (const d of ['.vite', '.cache']) rmSync(join(to, d), { recursive: true, force: true }); this.modules = now; return true;
+  }
+  /** Brings over the settings that git ignores, which are the same for both versions. Says whether any is different. */
+  private configure(): boolean {
+    const now = new Map<string, string>(); let news = false; for (const f of names(git(this.p.dir, ['ls-files', '-oiz', '--exclude-standard', '--', '.env', '.env.*']))) { const mark = markOf(join(this.p.dir, f)); if (mark && !f.includes('/') && (this.settings.has(f) || !this.seen.has(f))) now.set(f, mark); }
+    for (const [f, mark] of now) if (this.settings.get(f) !== mark) { bring(this.p.dir, this.dir, f); news = true; } for (const f of this.settings.keys()) if (!now.has(f)) { rmSync(join(this.dir, f), { force: true }); news = true; }
+    this.settings = now; return news;
+  }
+  /** Gets ready to be looked at again. Says whether it had to start anew. */
+  async refresh(): Promise<boolean> {
+    const files = this.side === 'after' ? this.sync() : [], set = this.configure(), anew = this.install() || set || !this.alive || files.some(f => /^(package\.json|\.env.*|[\w-]+\.config\.\w+|tsconfig.*)$/.test(f));
+    if (anew) { this.stop(); await this.start(); } else if (files.length) await new Promise(r => setTimeout(r, 1000)); return anew;
   }
   /** Brings over what has changed in the project. Says which files. */
   sync(): string[] {
-    const now = new Map<string, string>(), out: string[] = []; const env = readdirSync(this.p.dir).filter(f => /^\.env(\.|$)/.test(f));
-    for (const f of new Set([...names(git(this.p.dir, ['ls-files', '-coz', '--exclude-standard', '--', '.'])), ...env])) { let s; try { s = statSync(join(this.p.dir, f)); } catch { continue; } if (!s.isFile()) continue; const mark = `${s.mtimeMs}:${s.size}`; now.set(f, mark); if (this.seen.get(f) !== mark) { cpSync(join(this.p.dir, f), join(this.dir, f), { recursive: true }); out.push(f); } }
-    for (const f of this.seen.keys()) if (!now.has(f)) { rmSync(join(this.dir, f), { force: true }); out.push(f); } this.seen = now; return out;
+    const now = new Map<string, string>(), out: string[] = []; for (const f of names(git(this.p.dir, ['ls-files', '-coz', '--exclude-standard', '--', '.']))) { const mark = f === 'node_modules' ? undefined : markOf(join(this.p.dir, f)); if (mark) now.set(f, mark); }
+    for (const f of this.seen.keys()) if (!now.has(f)) { rmSync(join(this.dir, f), { force: true }); out.push(f); }
+    for (const [f, mark] of now) if (this.seen.get(f) !== mark) { bring(this.p.dir, this.dir, f); out.push(f); } this.seen = now; return out;
   }
-  stop() { if (this.kid) kill(this.kid); }
+  stop() { this.alive = false; if (this.kid) kill(this.kid); }
   async start() {
     const port = await new Promise<number>(r => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => r(port)); }); }), next = this.p.framework === 'next'; this.log = '';
     const kid = this.kid = spawn(join(this.dir, 'node_modules', '.bin', this.p.framework), next ? ['dev', ...this.p.flags, '-p', `${port}`] : [...this.p.flags, '--port', `${port}`, '--strictPort', '--host', 'localhost'], { cwd: this.dir, detached: true, env: { ...process.env, PORT: `${port}`, BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1', FORCE_COLOR: '0' } }); kids.add(kid);
-    let dead = false; kid.on('error', () => { dead = true; }); kid.on('exit', () => { dead = true; }); for (const s of [kid.stdout!, kid.stderr!]) s.on('data', d => { this.log = (this.log + d).slice(-20_000); }); this.url = `http://localhost:${port}`;
-    for (const t = Date.now(); Date.now() - t < 120_000;) { try { await fetch(this.url, { signal: AbortSignal.timeout(100_000) }); return; } catch { if (dead) break; await new Promise(r => setTimeout(r, 150)); } }
+    let dead = false; kid.on('error', () => { dead = true; }); kid.on('exit', () => { dead = true; if (this.kid === kid) this.alive = false; }); for (const s of [kid.stdout!, kid.stderr!]) s.on('data', d => { this.log = (this.log + d).slice(-20_000); }); this.url = `http://localhost:${port}`;
+    for (const t = Date.now(); Date.now() - t < 120_000;) { try { await fetch(this.url, { signal: AbortSignal.timeout(100_000) }); this.alive = !dead; return; } catch { if (dead) break; await new Promise(r => setTimeout(r, 150)); } }
     throw new Problem(`${this.side === 'before' ? 'The version in the commit' : 'The app with your changes'} does not start.`, this.tail());
   }
   // eslint-disable-next-line no-control-regex
