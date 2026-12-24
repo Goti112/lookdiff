@@ -10,7 +10,7 @@ export interface El {
   under?: { by: number; opaque: boolean; /** A bar fixed to the bottom, seen at the end of the page. */ bar?: boolean };
   contrast?: number; cut: boolean; crushed: boolean; sticksOut: boolean;
 }
-export interface Shot { els: El[]; width: number; height: number; status: number; /** The code of the app fails here. */ error?: string; /** A file from another site could not be fetched. */ partial?: boolean; /** Longer than what fits in the picture. */ long: boolean; /** The same page in dark mode, if it has one. */ dark?: Shot; /** Where it ended up, and where it links to. */ path: string; links: string[]; png: Uint8Array; /** Decoded when first needed; `drop` lets go of them. */ readonly pixels: { w: number; h: number; data: Uint8Array }; drop(): void }
+export interface Shot { els: El[]; width: number; height: number; status: number; /** The code of the app fails here. */ error?: string; /** A file from another site could not be fetched. */ partial?: boolean; /** Longer than what fits in the picture. */ long: boolean; /** The same page in dark mode, if it has one. */ dark?: Shot; /** Where it ended up, and where it links to. */ path: string; /** The other site it ended up in. */ left?: string; links: string[]; png: Uint8Array; /** Decoded when first needed; `drop` lets go of them. */ readonly pixels: { w: number; h: number; data: Uint8Array }; drop(): void }
 
 /** Runs inside the page: it cannot use anything from outside. */
 export function snapshot(viewWidth: number): El[] {
@@ -69,17 +69,21 @@ export function snapshot(viewWidth: number): El[] {
   };
   walk(document.body, -1, ALL, ALL, false);
 
+  /** What holds an element as it is shown, through the slots and edges of web components. */
+  const above = (e: Element): Element | null => { const root = e.getRootNode(); return e.assignedSlot ?? e.parentElement ?? (root instanceof ShadowRoot ? root.host : null); }, holds = (a: Element, b: Element) => { for (let e: Element | null = b; e; e = above(e)) if (e === a) return true; return false; };
+  /** Everything at a point, as seen from the innermost component the element is in: from outside, only the component itself shows. */
+  const pile = (e: Element, x: number, y: number) => { let root = e.getRootNode(); for (let u: Element | null = e; u; u = u.parentElement) if (u.assignedSlot) { root = u.assignedSlot.getRootNode(); break; } return (root as ShadowRoot | Document).elementsFromPoint(x, y); };
   // What lies on top of each text and control, one screen at a time.
   const jobs = els.map((el, i) => ({ el, i, at: el.lines[0] ?? el.rect })).filter(j => j.el.seen && (j.el.lines.length || j.el.clickable || LEAF.has(nodes[j.i].tagName))).sort((a, b) => a.at[1] - b.at[1]);
   const bars = nodes.flatMap((e, i) => e.hasAttribute('data-lookdiff-bar') ? [{ e: e as HTMLElement, i, r: els[i].rect }] : []); for (const b of bars) b.e.style.pointerEvents = 'none';
   for (const { el, i, at } of jobs) {
     const x = at[0] + at[2] / 2, y = at[1] + at[3] / 2, me = nodes[i]; if (x < 0 || x >= viewWidth || y < 0) continue;
-    const bar = bars.find(b => !b.e.contains(me) && x > b.r[0] && x < b.r[0] + b.r[2] && y > b.r[1] && y < b.r[1] + b.r[3]); if (bar && rgba(getComputedStyle(bar.e).backgroundColor)[3] > 229) { el.under = { by: bar.i, opaque: true, bar: true }; continue; }
+    const bar = bars.find(b => !holds(b.e, me) && x > b.r[0] && x < b.r[0] + b.r[2] && y > b.r[1] && y < b.r[1] + b.r[3]); if (bar && rgba(getComputedStyle(bar.e).backgroundColor)[3] > 229) { el.under = { by: bar.i, opaque: true, bar: true }; continue; }
     if (y - scrollY < innerHeight * 0.25 || y - scrollY > innerHeight * 0.75) scrollTo({ top: y - innerHeight / 2, behavior: 'instant' });
-    const stack = document.elementsFromPoint(x - scrollX, y - scrollY), pos = stack.indexOf(me), solid = (e: Element) => { const s = getComputedStyle(e); return LEAF.has(e.tagName) && e.tagName !== 'INPUT' || s.backgroundImage !== 'none' || rgba(s.backgroundColor)[3] > 229; };
+    const stack = pile(me, x - scrollX, y - scrollY), pos = stack.indexOf(me), solid = (e: Element) => { const s = getComputedStyle(e); return LEAF.has(e.tagName) && e.tagName !== 'INPUT' || s.backgroundImage !== 'none' || rgba(s.backgroundColor)[3] > 229; };
     const top = stack[0]; if (!top) continue;
-    const over = stack.slice(0, pos < 0 ? 0 : pos).filter(e => !me.contains(e) && !e.contains(me)), first = over.find(solid) ?? over[0];
-    if (first && !first.closest('nextjs-portal')) { const up = (e: Element | null): number => e ? index.get(e) ?? up(e.parentElement) : -1; el.under = { by: up(first), opaque: solid(first) }; }
+    const over = stack.slice(0, pos < 0 ? 0 : pos).filter(e => !holds(me, e) && !holds(e, me)), first = over.find(solid) ?? over[0];
+    if (first && !first.closest('nextjs-portal')) { const up = (e: Element | null): number => e ? index.get(e) ?? up(above(e)) : -1; el.under = { by: up(first), opaque: solid(first) }; }
     if (el.lines.length && pos >= 0) {
       let bg: number[] | undefined = [255, 255, 255, 255];
       for (const e of stack.slice(pos)) { const s = getComputedStyle(e); if (s.backgroundImage !== 'none' || (LEAF.has(e.tagName) && e !== me)) { bg = undefined; break; } const c = rgba(s.backgroundColor); if (c[3] > 229) { bg = c; break; } if (c[3] > 8) { bg = undefined; break; } }

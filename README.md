@@ -52,7 +52,8 @@ Leave it open while you work: press Enter, or **Check again** in the report, to 
 
 - Both versions use the database and services in your `.env`. lookdiff blocks everything the page tries to send, but a page that writes just by being opened will still write.
 - It only sees pages anyone can open. Pages behind a login come later; it tells you which ones it skipped.
-- From pages of one kind, like `/post/1` and `/post/2`, it looks at two.
+- From pages of one kind, like `/post/1` and `/post/2`, it looks at two, and tells you how many it left out.
+- It does not work yet with an app inside a pnpm workspace, whose dependencies are kept outside its folder.
 - In a script or in CI it prints the result and ends with `0` (nothing broken), `1` (something looks broken) or `2` (it could not look at everything).
 
 ## License

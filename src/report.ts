@@ -14,17 +14,17 @@ export const summary = (p: Project, base: string, r: Report, turn: number) => ({
 
 /** The report lives in memory and only this computer can open it. */
 export async function serve(p: Project, base: string, again: () => void) {
-  let report: Report | undefined, turn = Date.now() /* never the same as in another run */, busy = false; const live = new Set<ServerResponse>(), tell = () => { for (const r of live) r.write(`data: ${JSON.stringify({ busy, turn })}\n\n`); };
+  let report: Report | undefined, turn = Date.now() /* never the same as in another run */, busy = false, problem = ''; const live = new Set<ServerResponse>(), state = () => `data: ${JSON.stringify({ busy, turn, problem })}\n\n`, tell = () => { for (const r of live) r.write(state()); };
   const server = createServer((q, r) => {
     const { port } = server.address() as { port: number }, send = (code: number, type: string, body: string | Uint8Array = '') => { r.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'" }).end(body); };
     if (q.headers.host !== `localhost:${port}` && q.headers.host !== `127.0.0.1:${port}`) return send(403, 'text/plain');
     let url: URL; try { url = new URL(q.url ?? '/', 'http://localhost'); } catch { return send(400, 'text/plain'); }
     if (q.method === 'POST' && url.pathname === '/again' && q.headers['x-lookdiff']) { if (!busy) again(); return send(204, 'text/plain'); } if (q.method !== 'GET') return send(405, 'text/plain');
     if (url.pathname === '/') return send(200, 'text/html; charset=utf-8', readFileSync(HTML)); if (url.pathname === '/data.json' && report) return send(200, 'application/json', JSON.stringify(summary(p, base, report, turn)));
-    if (url.pathname === '/live') { r.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }); live.add(r); q.on('close', () => live.delete(r)); r.write(`data: ${JSON.stringify({ busy, turn })}\n\n`); return; }
+    if (url.pathname === '/live') { r.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }); live.add(r); q.on('close', () => live.delete(r)); r.write(state()); return; }
     if (url.pathname === '/shot') { const s = report?.shots.get(key(url.searchParams.get('page') ?? '', url.searchParams.get('view') as 'desktop')); if (s) return send(200, 'image/png', s[url.searchParams.get('side') === 'before' ? 'before' : 'after'].png); }
     send(404, 'text/plain');
   });
   await new Promise<void>((ok, no) => { server.once('error', e => { if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') return no(e); server.listen(0, '127.0.0.1', ok); }); server.listen(4977, '127.0.0.1', ok); });
-  return { url: `http://localhost:${(server.address() as { port: number }).port}`, show(r: Report, now: Project) { report = r; p = now; turn++; busy = false; tell(); }, working(on: boolean) { busy = on; tell(); } };
+  return { url: `http://localhost:${(server.address() as { port: number }).port}`, show(r: Report, now: Project) { report = r; p = now; turn++; busy = false; problem = ''; tell(); }, working(on: boolean) { busy = on; if (on) problem = ''; tell(); }, /** The last check could not be done: the page still shows the one before. */ trouble(text: string) { busy = false; problem = text; tell(); } };
 }

@@ -29,14 +29,16 @@ export function inspect(from: string, base: string, evenIfClean = false): Projec
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')), deps = (p: Record<string, object>) => ({ ...p.dependencies, ...p.devDependencies }) as Record<string, string>, framework = deps(pkg).next ? 'next' : deps(pkg).vite ? 'vite' : undefined;
   if (!framework) throw new Problem('lookdiff works with Next.js and Vite apps, and this package.json has neither.', pkg.workspaces ? 'In a monorepo, run it in the folder of the app.' : '');
   if (!existsSync(join(dir, 'node_modules', '.bin', framework))) throw new Problem('The dependencies are not installed.', 'Install them first, for example with: npm install');
+  const real = (...path: string[]) => { try { return realpathSync(join(dir, 'node_modules', ...path)); } catch { return ''; } }, home = real(framework);
+  if (home && !home.startsWith(real() + '/')) throw new Problem('lookdiff does not work with this kind of monorepo yet.', `The dependencies of this app are kept outside its folder, as pnpm does in a workspace:\n  ${home}\nThe copies lookdiff makes hold only the folder of the app.`);
   const changed = names(git(dir, ['diff', '--name-only', '-z', commit, '--', '.'])).concat(names(git(dir, ['ls-files', '-oz', '--exclude-standard'])));
   if (!changed.length && !evenIfClean) throw new Problem(base === 'HEAD' ? 'Nothing has changed since the last commit.' : `Nothing has changed since ${base}.`, 'To see what the last commit changed, run: lookdiff --base HEAD~1', 0);
   const warnings: string[] = []; let old = pkg; try { old = JSON.parse(git(dir, ['show', `${commit}:${prefix}package.json`])); } catch { throw new Problem(`This app did not exist in ${base === 'HEAD' ? 'the last commit' : base}.`, 'Commit it once, and lookdiff will compare what you do next.'); }
   if (JSON.stringify(deps(old)) !== JSON.stringify(deps(pkg))) warnings.push('The dependencies have changed. Both versions run with the ones installed now.');
   if (changed.some(f => /(^|\/)(migrations|drizzle|prisma)\//.test(f))) warnings.push('There are database changes. Both versions use the same database, so the old one may fail.');
-  // The app starts with the flags of its own dev script, without those about address and port.
+  // The app starts with the flags of its own dev script, without those about address, port and https.
   const script: string = pkg.scripts?.dev ?? '', words = (new RegExp(`(?:^|[\\s/])${framework}(?:\\s+dev)?(?=\\s|$)([^&|;]*)`).exec(script)?.[1] ?? '').trim().split(/\s+/).filter(Boolean), flags: string[] = [];
-  for (let i = 0; i < words.length; i++) { if (/^(-p|-H|--port|--host|--hostname|--open|--strictPort)$/.test(words[i])) { if (words[i + 1] && !words[i + 1].startsWith('-')) i++; } else if (!/^(--(port|host|hostname|open)=|\$)/.test(words[i])) flags.push(words[i]); }
+  for (let i = 0; i < words.length; i++) { if (/^(-p|-H|--port|--host|--hostname|--open|--strictPort|--experimental-https-(key|cert|ca))$/.test(words[i])) { if (words[i + 1] && !words[i + 1].startsWith('-')) i++; } else if (!/^(--(port|host|hostname|open|experimental-https-\w+)=|--experimental-https$|\$)/.test(words[i])) flags.push(words[i]); }
   return { dir, name: pkg.name || basename(dir), framework, flags, commit, short: commit.slice(0, 7), prefix, warnings };
 }
 
@@ -47,7 +49,7 @@ export function cleanUp() { for (const k of [...kids]) kill(k); rmSync(RUN, { re
 export function prepare() {
   mkdirSync(HOME, { recursive: true, mode: 0o700 });
   for (const d of readdirSync(HOME)) { const pid = +(/^run-(\d+)$/.exec(d)?.[1] ?? 0); if (!pid) continue; try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') rmSync(join(HOME, d), { recursive: true, force: true }); } }
-  mkdirSync(RUN, { mode: 0o700 });
+  rmSync(RUN, { recursive: true, force: true }); mkdirSync(RUN, { mode: 0o700 }); // one from an earlier run may have had the same number
 }
 
 /** A copy that takes no time or room where the disk can do that, and a normal one where it cannot. */
@@ -57,18 +59,18 @@ function clone(from: string, to: string) {
 }
 
 const isLink = (path: string) => { try { return lstatSync(path).isSymbolicLink(); } catch { return false; } };
-/** What tells one version of a file from another. Links to folders go by where they point. */
-function markOf(path: string): string | undefined { try { const s = statSync(path); return s.isFile() ? `${s.mtimeMs}:${s.size}` : isLink(path) ? readlinkSync(path) : undefined; } catch { return undefined; } }
+/** What tells one version of a file from another. Links to folders go by where they point, and folders, if asked for, by what is in them. */
+function markOf(path: string, folders = false): string | undefined { try { const s = statSync(path); return s.isFile() ? `${s.mtimeMs}:${s.size}` : isLink(path) ? readlinkSync(path) : folders && s.isDirectory() ? readdirSync(path).filter(f => !HEAVY.test(f)).map(f => `${f}=${markOf(join(path, f), true)}`).join('|') : undefined; } catch { return undefined; } }
 /** Copies a file, or a link as a link. One that leaves the app would point nowhere from the copy, so its file is copied, or its folder linked from where it is. */
 function bring(app: string, copy: string, f: string) {
-  const from = join(app, f), to = join(copy, f), link = isLink(from); if (link || isLink(to)) rmSync(to, { recursive: true, force: true }); mkdirSync(dirname(to), { recursive: true }); if (!link) return cpSync(from, to);
+  const from = join(app, f), to = join(copy, f), link = isLink(from); if (link || isLink(to) || existsSync(to) && statSync(to).isDirectory()) rmSync(to, { recursive: true, force: true }); mkdirSync(dirname(to), { recursive: true }); if (!link) return cpSync(from, to);
   const target = resolve(dirname(from), readlinkSync(from)), way = relative(app, target); if (way.split('/')[0] !== '..' && !isAbsolute(way)) return symlinkSync(relative(dirname(from), target) || '.', to);
   if (statSync(target).isFile()) cpSync(realpathSync(target), to); else symlinkSync(target, to);
 }
 /** Changes when something is installed. */
 function installed(modules: string): string {
   const at = (f: string) => { try { return statSync(join(modules, f)).mtimeMs; } catch { return 0; } }, list = (d: string) => { try { return readdirSync(join(modules, d)); } catch { return []; } };
-  return JSON.stringify([['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml'].map(at), list('').filter(d => !d.startsWith('.')).flatMap(d => d.startsWith('@') ? list(d).map(p => `${d}/${p}`) : d).sort()]);
+  return JSON.stringify([['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml', '.prisma/client/index.js', ...list('.pnpm').filter(d => d.startsWith('@prisma+client')).map(d => `.pnpm/${d}/node_modules/.prisma/client/index.js`)].map(at), list('').filter(d => !d.startsWith('.')).flatMap(d => d.startsWith('@') ? list(d).map(p => `${d}/${p}`) : d).sort()]);
 }
 
 export type Side = 'before' | 'after';
@@ -82,20 +84,22 @@ export class Copy {
       for (const f of names(git(p.dir, ['ls-files', '-z', '--', '.'], env))) if (isLink(join(this.dir, f)) && !existsSync(join(this.dir, f)) && isLink(join(p.dir, f)) && existsSync(join(p.dir, f)) && readlinkSync(join(p.dir, f)) === readlinkSync(join(this.dir, f))) bring(p.dir, this.dir, f);
     } else this.sync();
     this.install();
-    // Settings and generated code that git ignores, which the app may need to start.
-    for (const f of names(git(p.dir, ['ls-files', '-oiz', '--exclude-standard', '--directory', '--', '.']))) { const path = f.replace(/\/$/, ''); if (!path.split('/').some(s => HEAVY.test(s)) && !existsSync(join(this.dir, path))) clone(join(p.dir, path), join(this.dir, path)); }
     this.configure();
   }
+  get commit() { return this.p.commit; }
   /** Copies the dependencies if they are not the ones it has. They may be a link to a folder somewhere else, which is not to be touched. */
   private install(): boolean {
     const from = join(this.p.dir, 'node_modules'), to = join(this.dir, 'node_modules'), now = installed(from); if (now === this.modules) return false;
     this.stop(); rmSync(to, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); clone(realpathSync(from), to); for (const d of ['.vite', '.cache']) rmSync(join(to, d), { recursive: true, force: true }); this.modules = now; return true;
   }
-  /** Brings over the settings that git ignores, which are the same for both versions. Says whether any is different. */
+  /** Brings over settings and generated code that git ignores, which the app may need and are the same for both versions. Says whether any is different. */
   private configure(): boolean {
-    const now = new Map<string, string>(); let news = false; for (const f of names(git(this.p.dir, ['ls-files', '-oiz', '--exclude-standard', '--', '.env', '.env.*']))) { const mark = markOf(join(this.p.dir, f)); if (mark && !f.includes('/') && (this.settings.has(f) || !this.seen.has(f))) now.set(f, mark); }
-    for (const [f, mark] of now) if (this.settings.get(f) !== mark) { bring(this.p.dir, this.dir, f); news = true; } for (const f of this.settings.keys()) if (!now.has(f)) { rmSync(join(this.dir, f), { force: true }); news = true; }
-    this.settings = now; return news;
+    const now = new Map<string, string>(), from = (f: string) => join(this.p.dir, f), note = (f: string) => { const mark = markOf(from(f), true); if (mark !== undefined) now.set(f, mark); };
+    for (const l of names(git(this.p.dir, ['ls-files', '-oiz', '--exclude-standard', '--directory', '--', '.']))) { const f = l.replace(/\/$/, ''); if (f !== '.' && !f.split('/').some(s => HEAVY.test(s)) && (this.settings.has(f) || !existsSync(join(this.dir, f)))) note(f); }
+    // What git no longer ignores is still needed; in the version with the changes, it comes with them.
+    const gone: string[] = []; for (const f of this.settings.keys()) if (!now.has(f)) { if (!existsSync(from(f))) gone.push(f); else if (!this.seen.has(f)) note(f); }
+    const news = [...now].filter(([f, mark]) => this.settings.get(f) !== mark).map(([f]) => f); this.settings = now; if (!news.length && !gone.length) return false;
+    this.stop(); for (const f of [...gone, ...news]) rmSync(join(this.dir, f), { recursive: true, force: true }); for (const f of news) if (isLink(from(f))) bring(this.p.dir, this.dir, f); else clone(from(f), join(this.dir, f)); return true;
   }
   /** Gets ready to be looked at again. Says whether it had to start anew. */
   async refresh(): Promise<boolean> {

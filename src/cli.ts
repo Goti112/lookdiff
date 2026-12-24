@@ -51,14 +51,14 @@ async function main() {
   prepare(); say('Copying your project'); await new Promise(r => setImmediate(r)); let before = new Copy(project, 'before'); const after = new Copy(project, 'after');
   say('Starting both versions'); [browsers] = await Promise.all([Promise.all(Array.from({ length: CHROMES }, open)), before.start(), after.start()]);
   const session = new Session({ browsers, before, after, pages: pages && [...new Set(pages)], max, say }); let report = await session.check();
-  if (report.failed.length === report.pages.length * 2) throw new Problem(report.pages.length === 1 ? `${report.pages[0]} could not be compared.` : 'None of the pages could be compared.', `${report.failed[0].page}: ${report.failed[0].why}\n\nWhat your app says:\n${after.tail()}`); print(report, performance.now() / 1000);
+  const lost = (p: string) => (['desktop', 'mobile'] as const).every(v => report.failed.some(f => f.page === p && f.view === v)); if (report.pages.every(lost)) throw new Problem(report.pages.length === 1 ? `${report.pages[0]} could not be compared.` : 'None of the pages could be compared.', `${report.failed[0].page}: ${report.failed[0].why}\n\nWhat your app says:\n${after.tail()}`); print(report, performance.now() / 1000);
   if (!tty) { await Promise.all(browsers.map(b => b.close())); process.exit(report.entries.some(e => e.broken) ? 1 : report.failed.length ? 2 : 0); }
 
   let busy = false; const again = async () => {
     if (busy) return; busy = true; site.working(true); const t = performance.now();
-    try { say('Bringing over your changes'); const now = inspect(process.cwd(), base, true), other = now.commit !== project.commit; if (other) { say(`Now comparing with ${now.short}`); before.stop(); before = new Copy(now, 'before'); }
+    try { say('Bringing over your changes'); const now = inspect(process.cwd(), base, true), other = now.commit !== before.commit; if (other) { say(`Now comparing with ${now.short}`); before.stop(); before = new Copy(now, 'before'); }
       const ready = await Promise.allSettled([(other ? before.start().then(() => true) : before.refresh()).then(anew => { if (anew) session.rebase(before); }), after.refresh()]); for (const r of ready) if (r.status === 'rejected') throw r.reason; project = now; report = await session.check(); site.show(report, project); print(report, (performance.now() - t) / 1000); }
-    catch (e) { wipe(); site.working(false); complain(e); } busy = false; hint();
+    catch (e) { wipe(); site.trouble(e instanceof Problem ? e.message : 'Something went wrong in lookdiff itself.'); complain(e); } busy = false; hint();
   };
   const site = await serve(project, base, () => void again()), hint = () => line(`Report at ${paint('cyan', site.url)}  ${paint('dim', 'Enter: check again · Ctrl+C: close')}`); site.show(report, project);
   if (!args['no-open']) { const [cmd, ...rest] = process.platform === 'darwin' ? ['open', site.url] : ['xdg-open', site.url]; spawn(cmd, rest, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } hint();

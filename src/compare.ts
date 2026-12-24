@@ -32,7 +32,7 @@ function looksSame(a: Shot, ra: Rect, b: Shot, rb: Rect, allow = 0): boolean {
 }
 /** The same picture half a pixel further down is drawn a little differently, so then only averages of small areas count. */
 function samePicture(a: Shot, ra: Rect, b: Shot, rb: Rect, ma: Rect[], mb: Rect[]): boolean {
-  if (ra[1] + ra[3] > a.pixels.h || rb[1] + rb[3] > b.pixels.h) return true; // past the end of the capture
+  if (ra[1] + ra[3] > a.pixels.h + 1 || rb[1] + rb[3] > b.pixels.h + 1) return true; // past the end of the capture
   if (ma.length || mb.length) return sameParts(a, ra, b, rb, ma, mb); const part = (v: number) => v - Math.floor(v), apart = (p: number, q: number) => { const d = Math.abs(part(p) - part(q)); return Math.min(d, 1 - d) > 0.05; };
   if (!apart(ra[0], rb[0]) && !apart(ra[1], rb[1])) return looksSame(a, ra, b, rb, 0.02);
   return sameParts(a, ra, b, rb, [], []);
@@ -95,9 +95,9 @@ export function compare(a: Shot, b: Shot, noise?: Noise, m: Match = match(a, b))
     const pushes = changes.some(c => /^(margin|position|display|float|order|flex)/.test(c.prop)) && nudges(i, j);
     // Shadows and outlines are painted around the box, and the background of the page is everywhere.
     const spills = changes.some(c => /^(box-shadow|text-shadow|filter|outline-(style|width|offset))$/.test(c.prop) || c.prop === 'outline-color' && e.styles['outline-style'] !== 'none'), wide = ([x, y, w, h]: Rect): Rect => spills ? [x - 12, y - 12, w + 24, h + 24] : [x, y, w, h], page = up < 0 && changes.some(c => c.prop.startsWith('html '));
-    if (changes.length && (moved || page && !looksSame(a, [0, 0, a.width, a.height], b, [0, 0, b.width, b.height]) || pushes || o.seen !== e.seen || !looksSame(a, wide(o.rect), b, wide(e.rect)))) add('style', i, j, changes);
-    else if (o.text !== e.text && !(o.full === e.full)) add('text', i, j, [{ prop: 'text', from: o.text, to: e.text }]);
-    else if (e.seen && o.seen && (o.picture || ['svg', 'canvas', 'video', 'iframe'].includes(e.tag)) && (o.picture?.src !== e.picture?.src || Math.abs(o.rect[2] - e.rect[2]) < 0.6 && Math.abs(o.rect[3] - e.rect[3]) < 0.6) ) maybe.push([i, j]);
+    const restyled = changes.length > 0 && (moved || page && !looksSame(a, [0, 0, a.width, a.height], b, [0, 0, b.width, b.height]) || pushes || o.seen !== e.seen || !looksSame(a, wide(o.rect), b, wide(e.rect))), reworded = o.text !== e.text && o.full !== e.full && (!restyled || o.seen && e.seen);
+    if (reworded) add('text', i, j, [{ prop: 'text', from: o.text, to: e.text }]); if (restyled) add('style', i, j, changes); // both are told, and what broke goes with the style
+    if (!reworded && !restyled && e.seen && o.seen && (o.picture || ['svg', 'canvas', 'video', 'iframe'].includes(e.tag)) && (o.picture?.src !== e.picture?.src || Math.abs(o.rect[2] - e.rect[2]) < 0.6 && Math.abs(o.rect[3] - e.rect[3]) < 0.6) ) maybe.push([i, j]);
   });
 
   // A picture has changed only if it differs where nothing else is in front, and not because all that holds it changed.

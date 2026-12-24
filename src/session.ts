@@ -12,11 +12,13 @@ export interface Report { pages: string[]; notes: string[]; entries: Entry[]; sh
 export const VIEW: View[] = ['desktop', 'mobile', 'dark'], key = (page: string, view: View) => `${page} ${view}`;
 const LEAVE = /\.\w{2,5}$|^\/(api|_next)(\/|$)|(log|sign)-?out|\/delete(\/|$)/i;
 
-/** From many addresses of one kind, like /post/1 and /post/2, two are enough. */
-export function choose(found: Iterable<string>, taken: string[], max: number): { pages: string[]; more: number } {
-  const all = [...new Set(found)].filter(p => !LEAVE.test(p) && !taken.includes(p)), parent = (p: string) => p.slice(0, p.lastIndexOf('/')), crowd = new Map<string, number>(); for (const p of [...taken, ...all]) crowd.set(parent(p), (crowd.get(parent(p)) ?? 0) + 1);
-  const kind = (p: string) => parent(p) && crowd.get(parent(p))! > 4 ? parent(p) + '/*' : p.replace(/\/[^/]*\d.*$/, '/#'), used = new Map<string, number>(); for (const p of taken) used.set(kind(p), (used.get(kind(p)) ?? 0) + 1);
-  const pages: string[] = []; let more = 0; for (const p of all) { const k = kind(p), n = used.get(k) ?? 0; if (n >= 2) continue; used.set(k, n + 1); if (taken.length + pages.length < max) pages.push(p); else more++; } return { pages, more };
+/** From many addresses of one kind, like /post/1 and /post/2, two are enough. `alike` counts the ones left out for that, `more` those over the limit. */
+export function choose(found: Iterable<string>, taken: string[], max: number): { pages: string[]; more: number; alike?: Map<string, number> } {
+  const all = [...new Set(found)].filter(p => !LEAVE.test(p) && !taken.includes(p)), parent = (p: string) => p.slice(0, p.lastIndexOf('/')), plain = (p: string) => p.split('/').map(s => /\d/.test(s) && !/^v\d+(\.\d+)*$/i.test(s) ? '…' : s).join('/');
+  // A few names in a folder are pages of their own, like /settings/team; a lot of them are one kind, like the posts of a blog.
+  const names = new Map<string, Set<string>>(); for (const p of [...taken, ...all].map(plain)) names.set(parent(p), (names.get(parent(p)) ?? new Set()).add(p));
+  const kind = (p: string) => { const k = plain(p), up = parent(k); return up && names.get(up)!.size > 8 ? up + '/…' : k; }, used = new Map<string, number>(); for (const p of taken) used.set(kind(p), (used.get(kind(p)) ?? 0) + 1);
+  const pages: string[] = [], alike = new Map<string, number>(); let more = 0; for (const p of all) { const k = kind(p), n = used.get(k) ?? 0; if (n >= 2) { alike.set(k, (alike.get(k) ?? 0) + 1); continue; } used.set(k, n + 1); if (taken.length + pages.length < max) pages.push(p); else more++; } return { pages, more, alike: alike.size ? alike : undefined };
 }
 
 async function each<T>(list: T[], f: (t: T) => Promise<void>) { const q = [...list], n = Math.max(2, Math.min(8, availableParallelism() >> 1)); await Promise.all(Array.from({ length: n }, async () => { while (q.length) await f(q.shift()!); })); }
@@ -31,8 +33,9 @@ export class Session {
   rebase(before: Copy) { this.o.before = before; this.old.clear(); }
 
   async check(): Promise<Report> {
-    const t = performance.now(), { say, max } = this.o, fresh = new Map<string, Shot>(), pages: string[] = [], failed: Report['failed'] = [], notes: string[] = [], away = new Map<string, string[]>(), missing: string[] = [], found = new Set<string>(); let more = 0, done = 0;
+    const t = performance.now(), { say, max } = this.o, fresh = new Map<string, Shot>(), pages: string[] = [], failed: Report['failed'] = [], notes: string[] = [], away = new Map<string, string[]>(), missing: string[] = [], found = new Set<string>(), abroad = new Map<string, string>(); let more = 0, done = 0, alike: Map<string, number> | undefined;
     for (const [k, s] of this.old) if (s.partial || s.dark?.partial) this.old.delete(k); // something was missing in it: look again
+    const kept = new Set(this.old.keys());
     const both = async (page: string, view: 'desktop' | 'mobile') => {
       const put = (m: Map<string, Shot>, s: Shot) => { m.set(key(page, view), s); if (s.dark) m.set(key(page, 'dark'), s.dark); };
       try { const [, b] = await Promise.all([this.old.has(key(page, view)) ? undefined : this.take('before', page, view).then(s => put(this.old, s)), this.take('after', page, view)]); put(fresh, b); }
@@ -42,15 +45,20 @@ export class Session {
     while (wave.length) {
       await each(wave, p => both(p, 'desktop')); const extra: string[] = [], drop = (p: string) => pages.splice(pages.indexOf(p), 1);
       for (const p of wave) {
-        const a = this.old.get(key(p, 'desktop')), b = fresh.get(key(p, 'desktop')); if (!a || !b) continue; for (const l of [...b.links, ...a.links]) found.add(l);
+        const a = this.old.get(key(p, 'desktop')), b = fresh.get(key(p, 'desktop')); if (!a || !b) continue;
+        if (a.left && b.left) { drop(p); abroad.set(p, b.left); continue; }
+        for (const l of [...b.left ? [] : b.links, ...a.left ? [] : a.links]) found.add(l);
         if (a.status === 404 && b.status === 404) { drop(p); missing.push(p); continue; }
         // A page that only sends you to another one: that other one is what there is to see.
-        if (a.path === b.path && b.path !== new URL('http://x' + p).pathname) { drop(p); away.set(b.path, [...(away.get(b.path) ?? []), p]); if (!pages.includes(b.path) && !extra.includes(b.path)) extra.push(b.path); }
+        if (!a.left && !b.left && a.path === b.path && b.path !== new URL('http://x' + p).pathname) { drop(p); away.set(b.path, [...(away.get(b.path) ?? []), p]); if (!pages.includes(b.path) && !extra.includes(b.path)) extra.push(b.path); }
       }
-      const gone = [...missing, ...[...away.values()].flat()], next = this.o.pages ? { pages: [], more: 0 } : choose([...extra, ...found], [...pages, ...gone], max + gone.length); more = next.more; wave = this.o.pages ? extra.filter(p => !gone.includes(p)) : next.pages; pages.push(...wave);
+      const gone = [...missing, ...abroad.keys(), ...[...away.values()].flat()], next: ReturnType<typeof choose> = this.o.pages ? { pages: [], more: 0 } : choose([...extra, ...found], [...pages, ...gone], max + gone.length); more = next.more; alike = next.alike; wave = this.o.pages ? extra.filter(p => !gone.includes(p)) : next.pages; pages.push(...wave);
     }
-    if (!pages.length) throw new Problem(missing.length === 1 ? `${missing[0]} does not exist.` : 'None of those pages exist.', this.o.pages ? 'Check the address: both versions answer with a 404.' : 'Both versions answer with a 404. Say where to start, for example: lookdiff --pages /dashboard');
-    if (missing.length) notes.push(`Not found, in either version: ${missing.join(', ')}`); for (const [to, from] of away) notes.push(`${from.join(', ')} ${from.length === 1 ? 'leads' : 'lead'} to ${to}, so ${from.length === 1 ? 'it was' : 'they were'} not compared`);
+    if (!pages.length && abroad.size) throw new Problem([...abroad].map(([p, to]) => `${p} leads to another site (${to}).`).join(' '), 'lookdiff only compares the pages of your app.'); if (!pages.length) throw new Problem(missing.length === 1 ? `${missing[0]} does not exist.` : 'None of those pages exist.', this.o.pages ? 'Check the address: both versions answer with a 404.' : 'Both versions answer with a 404. Say where to start, for example: lookdiff --pages /dashboard');
+    // What was asked for by name and could not be seen counts as not looked at.
+    if (this.o.pages) { for (const page of missing) failed.push({ page, view: 'desktop', why: 'it does not exist in either version' }); for (const [page, to] of abroad) failed.push({ page, view: 'desktop', why: `it leads to another site (${to})` }); }
+    else { if (missing.length) notes.push(`Not found, in either version: ${missing.join(', ')}`); for (const [p, to] of abroad) notes.push(`${p} leads to another site (${to}), so it was not compared`); }
+    if (alike) notes.push(`Two pages of each kind are enough, so these were not opened: ${[...alike].map(([k, n]) => `${n} more like ${k}`).join(', ')}`); for (const [to, from] of away) notes.push(`${from.join(', ')} ${from.length === 1 ? 'leads' : 'lead'} to ${to}, so ${from.length === 1 ? 'it was' : 'they were'} not compared`);
     done = 0; await each(pages, p => both(p, 'mobile')); say('Comparing');
     const long = pages.filter(p => VIEW.some(v => fresh.get(key(p, v))?.long)); if (long.length) notes.push(`Very long, compared only down to 16,000 px: ${long.join(', ')}`);
     const results: Result[] = [], shots: Report['shots'] = new Map(), jobs = pages.flatMap(page => VIEW.map(view => ({ page, view }))), open: { page: string; view: View; a: Shot; b: Shot; findings: Finding[] }[] = [];
@@ -66,9 +74,17 @@ export class Session {
     while (open.length) {
       const asked = new Set<string>(), batch: typeof open = []; for (const o of [...open]) { if (o.findings.every(known)) { open.splice(open.indexOf(o), 1); settle(o); } else if (o.findings.some(f => !known(f) && !f.keys.some(k => asked.has(k)))) { open.splice(open.indexOf(o), 1); batch.push(o); for (const f of o.findings) for (const k of f.keys) asked.add(k); } }
       await each(batch, async o => {
-        try { const [a2, b2] = await Promise.all([this.take('before', o.page, o.view), this.take('after', o.page, o.view)]); const flaky = [[o.a, a2], [o.b, b2]].find(([one, two]) => !one.error && two.error || one.status < 400 && two.status >= 400)?.[1];
-          if (flaky) { const n = `${o.page} fails only sometimes: ${flaky.error?.split('\n')[0] ?? `error ${flaky.status}`}`; if (!notes.includes(n)) notes.push(n); } // nothing to learn from this look
-          else o.findings = compare(o.a, o.b, { a: unstable(o.a, a2), b: unstable(o.b, b2) }); for (const s of [a2, b2, o.a, o.b]) s.drop(); } catch { /* the first look stands */ }
+        const k = key(o.page, o.view), bad = (s: Shot) => !!s.error || s.status >= 400, sometimes = (s: Shot) => { const n = `${o.page} fails only sometimes: ${s.error?.split('\n')[0] ?? `error ${s.status}`}`; if (!notes.includes(n)) notes.push(n); };
+        try {
+          for (let n = 0; n < 4; n++) {
+            const [a2, b2] = await Promise.all([this.take('before', o.page, o.view), this.take('after', o.page, o.view)]);
+            // A picture that failed by chance, or one from an earlier check when the data was another, gives way to the new one.
+            const luckA = bad(o.a) && !bad(a2), luckB = bad(o.b) && !bad(b2), late = kept.has(k) && !bad(a2) && (compare(o.a, a2).length > 0 || unstable(o.a, a2).size > 0); if (luckA) sometimes(o.a); if (luckB) sometimes(o.b); o.a.drop(); o.b.drop();
+            if (luckA || late) { o.a = a2; this.old.set(k, a2); kept.delete(k); } if (luckB) o.b = b2; if (luckA || luckB || late) { o.findings = compare(o.a, o.b); if (o.findings.length) continue; break; }
+            const flaky = !bad(o.a) && bad(a2) ? a2 : !bad(o.b) && bad(b2) ? b2 : undefined; if (flaky) sometimes(flaky); /* nothing to learn from this look */ else o.findings = compare(o.a, o.b, { a: unstable(o.a, a2), b: unstable(o.b, b2) });
+            for (const s of [a2, b2]) s.drop(); break;
+          }
+        } catch { /* the first look stands */ } o.a.drop(); o.b.drop();
         for (const f of o.findings) for (const k of f.keys) sure.add(k); settle(o);
       });
     }

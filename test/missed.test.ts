@@ -32,9 +32,16 @@ describe.concurrent('form fields', { timeout: 30_000 }, () => {
   test('a ticked box', async () => expect(await says(html('<input type=checkbox>'), html('<input type=checkbox checked>'))).toHaveLength(1));
   test('what a frame shows', async () => expect(await says(html('<iframe srcdoc="<body bgcolor=red>"></iframe>'), html('<iframe srcdoc="<body bgcolor=blue>"></iframe>'))).toEqual([expect.stringMatching(/^picture: /)]));
 });
+describe.concurrent('more than one thing at once', { timeout: 30_000 }, () => {
+  test('other words in another color are both told', async () => { const p = (t: string) => `<p>Alpha</p><p>Beta</p><p>Price ${t}</p>`, r = await says(html(p('10')), html(p('99'), 'p{color:red}')); expect(r).toHaveLength(2); expect(r).toContainEqual(expect.stringMatching(/^text: “Price 99”/)); expect(r).toContainEqual(expect.stringMatching(/^style: .*color/)); });
+  test('a picture at the very end of the page', async () => { const p = (c: string) => html(`<p>Words</p><div style="height:1000.3px"></div><svg width=200 height=200 style="display:block"><rect width=200 height=200 fill=${c} /></svg>`, `body{margin:0}p{color:${c}}`); expect(await says(p('red'), p('blue'))).toContainEqual(expect.stringMatching(/image/)); });
+});
 describe.concurrent('web components', { timeout: 30_000 }, () => {
   const card = (inside: string, light = '') => html(`<x-card>${light}</x-card><script>customElements.define('x-card',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML=${JSON.stringify(inside)}}})</script>`);
   test('their text', async () => expect(await says(card('<p>Shadow red</p>'), card('<p>Shadow blue</p>'))).toEqual([expect.stringMatching(/^text: “Shadow blue”/)]));
   test('their styles', async () => expect(await says(card('<style>p{color:red}</style><p>Shadow</p>'), card('<style>p{color:blue}</style><p>Shadow</p>'))).toEqual([expect.stringMatching(/^style: “Shadow” changed color/)]));
+  test('text that can no longer be read', async () => expect(await says(card('<p>Shadow</p>'), card('<style>p{color:#fff}</style><p>Shadow</p>'))).toEqual([expect.stringMatching(/^unreadable: /)]));
+  test('a button with something on top', async () => { const top = '<div style="position:absolute;inset:0;height:300px;background:#080"></div>'; expect(await says(card('<button>Buy</button>'), card('<button>Buy</button>' + top))).toEqual([expect.stringMatching(/^covered: /)]); });
+  test('light words on a dark card of theirs can be read', async () => { const [s] = [await shot(card('<div style="background:#000"><slot></slot></div>', '<b style="color:#fff">One</b>'))]; expect(s.els.find(e => e.tag === 'b')!.contrast).toBeGreaterThan(20); expect(s.els.find(e => e.tag === 'b')!.under).toBeUndefined(); });
   test('what is put into them is told once', async () => expect(await says(card('<div><slot></slot></div>', '<b>One</b>'), card('<div><slot></slot></div>', '<b>Two</b>'))).toEqual([expect.stringMatching(/^text: “Two”/)]));
 });

@@ -1,4 +1,4 @@
-import { type Browser, chromium, type LaunchOptions } from 'playwright-core';
+import { type Browser, chromium, type LaunchOptions, type Request } from 'playwright-core';
 import { PNG } from 'pngjs';
 import { Problem } from './project.ts';
 import { type Shot, snapshot } from './snapshot.ts';
@@ -14,7 +14,7 @@ export async function open(): Promise<Browser> {
 }
 
 /** Files from other sites, fetched once and given to every page alike. */
-export type Outside = Map<string, Promise<{ status: number; headers: Record<string, string>; body: Buffer; /** The app that asked for it first. */ home: string }>>;
+export type Outside = Map<string, Promise<{ status: number; headers: Record<string, string>; body: Buffer }>>;
 
 const EMPTY = PNG.sync.write(new PNG({ width: 1, height: 1 }));
 /** What the framework's own error screen says, if it is up. Runs inside the page. */
@@ -35,9 +35,9 @@ export async function capture(browser: Browser, url: string, view: 'desktop' | '
     // Nothing is sent to the app, but for Next asking itself which file an error is in.
     await context.route('**/*', async r => {
       const u = r.request().url(); if (r.request().method() !== 'GET' && !u.startsWith(home + '/__nextjs_original-stack-frame')) return r.abort(); if (!/^https?:/.test(u) || new URL(u).origin === home) return r.fallback();
-      if (!outside.has(u)) { const got = r.fetch().then(async a => ({ status: a.status(), headers: a.headers(), body: await a.body(), home })); outside.set(u, got); got.catch(() => outside.delete(u)); } // what failed is tried again
-      // Permission given to one version by its address is given to the other too.
-      const allow = 'access-control-allow-origin'; await outside.get(u)!.then(a => r.fulfill({ status: a.status, body: a.body, headers: a.headers[allow] === a.home ? { ...a.headers, [allow]: home } : a.headers }), () => { partial = true; return r.abort(); }).catch(() => {});
+      if (!outside.has(u)) { const got = r.fetch().then(async a => ({ status: a.status(), headers: a.headers(), body: await a.body() })); outside.set(u, got); got.catch(() => outside.delete(u)); } // what failed is tried again
+      // Other sites may answer only to the usual address of the app, and here it has another one.
+      await outside.get(u)!.then(a => r.fulfill({ status: a.status, body: a.body, headers: { ...a.headers, 'access-control-allow-origin': r.request().headers().origin ?? home, 'access-control-allow-credentials': 'true' } }), () => { partial = true; return r.abort(); }).catch(() => {});
     });
     await context.addInitScript(() => { let s = 7; Math.random = () => { s = Math.imul(s ^ s >>> 15, 1 | s) + 0x6D2B79F5 | 0; return ((s ^ s >>> 14) >>> 0) / 4294967296; }; });
     // What lookdiff does not let through fails in the page, and that is not a mistake of the app.
@@ -46,28 +46,37 @@ export async function capture(browser: Browser, url: string, view: 'desktop' | '
       window.fetch = function (this: unknown, input, init) { const answer = Reflect.apply(real, this ?? window, [input, init]) as Promise<Response>, method = init?.method ?? (input instanceof Request ? input.method : 'GET'); return /^get$/i.test(method) ? answer : answer.catch(e => { if (e && typeof e === 'object') ours.add(e); throw e; }); };
       addEventListener('unhandledrejection', e => { if (blocked(e.reason)) { e.preventDefault(); e.stopImmediatePropagation(); } });
     });
+    // While the page is scrolled through, what was shown is not told that it is out of sight again, so it stays.
+    await context.addInitScript(() => { const Real = window.IntersectionObserver; window.IntersectionObserver = class extends Real { constructor(tell: IntersectionObserverCallback, options?: IntersectionObserverInit) { super((all, me) => { const l = 'lookdiffTour' in window ? all.filter(e => e.isIntersecting) : all; if (l.length) tell.call(me, l, me); }, options); } }; });
     const page = await context.newPage(), vw = size.viewport.width; page.on('pageerror', e => { if (e.message) errors.push(e.message); }); 
+    const flying = new Set<Request>(), sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms)); let last = performance.now(); page.on('request', r => { if (r.resourceType() !== 'eventsource') flying.add(r); last = performance.now(); }); for (const end of ['requestfinished', 'requestfailed'] as const) page.on(end as 'requestfinished', r => { flying.delete(r); last = performance.now(); });
+    /** Waits until nothing has been loading for a while. What is still open at the limit is not waited for again. */
+    const quiet = async (limit: number, still: number) => { for (const t = performance.now(); flying.size || performance.now() - last < still; await sleep(20)) if (performance.now() - t > limit) return flying.clear(); };
     // It starts an hour early: on a busy computer time goes by before it can be stopped, and it cannot go back.
     await page.clock.install({ time: new Date(+now - 3_600_000) }); await page.clock.pauseAt(now);
     const answer = await page.goto(url, { waitUntil: 'load', timeout: 60_000 }), status = answer?.status() ?? 0, cdp = await context.newCDPSession(page);
-    const shot = (png: Uint8Array, rest: Partial<Shot>): Shot => { let pixels: Shot['pixels'] | undefined; return { els: [], width: vw, height: size.viewport.height, long: false, status, path: new URL(page.url()).pathname, links: [], png, partial, ...rest, get pixels() { if (!pixels) { const { data, width: w, height: h } = PNG.sync.read(Buffer.from(png)); pixels = { w, h, data }; } return pixels; }, drop() { pixels = undefined; } }; };
+    const shot = (png: Uint8Array, rest: Partial<Shot>): Shot => { let pixels: Shot['pixels'] | undefined; return { els: [], width: vw, height: size.viewport.height, long: false, status, path: new URL(page.url()).pathname, left: new URL(page.url()).origin === home ? undefined : new URL(page.url()).host, links: [], png, partial, ...rest, get pixels() { if (!pixels) { const { data, width: w, height: h } = PNG.sync.read(Buffer.from(png)); pixels = { w, h, data }; } return pixels; }, drop() { pixels = undefined; } }; };
     const picture = async (height: number) => Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, captureBeyondViewport: height > size.viewport.height, clip: { x: 0, y: 0, width: vw, height, scale: 1 } })).data, 'base64');
     const wrong = async (): Promise<Shot | undefined> => {
       let text = await page.evaluate(overlay).catch(() => ''); // Next finds out the real file a moment later.
       for (let n = 0; n < 8 && text && !/[\w\])-]\.(tsx?|jsx?|mjs|css|vue|svelte|mdx?|astro)\b[ :(]*\d*/.test(text.replace(/\S*[_.]{2}\S*\.js/g, '')); n++) { await new Promise(r => setTimeout(r, 250)); await page.clock.runFor(50).catch(() => {}); text = await page.evaluate(overlay).catch(() => '') || text; }
       text ||= errors[0]; return text ? shot(await picture(size.viewport.height).catch(() => EMPTY), { error: tidy(text) }) : undefined; };
     try {
-      const quiet = (timeout: number) => page.waitForLoadState('networkidle', { timeout }).catch(() => {});
-      await page.addStyleTag({ content: STILL }).catch(() => {}); await quiet(8000); await page.clock.fastForward(1500); await page.clock.runFor(100);
-      await page.evaluate(async max => { for (let y = 0; y < document.body.scrollHeight && y < max; y += innerHeight) scrollTo(0, y); scrollTo(0, 0); await document.fonts.ready; }, TALLEST);
+      /** Scrolls, and waits for the browser to draw it: only then does the page find out what is in sight. */
+      const scroll = (to?: number) => Promise.race([page.evaluate(y => { if (y !== undefined) scrollTo({ top: y, behavior: 'instant' }); return new Promise<void>(ok => { const o = new IntersectionObserver(() => { o.disconnect(); ok(); }); o.observe(document.documentElement); }); }, to), sleep(2000)]);
       // The page's own clock stands still, so the limit is counted out here.
-      const pictures = page.evaluate(() => Promise.all([...document.images].map(i => { i.loading = 'eager'; return i.decode().catch(() => {}); })).then(() => {})).catch(() => {}); await Promise.race([pictures, new Promise(r => setTimeout(r, 10_000).unref())]);
-      await quiet(5000); await page.clock.runFor(100); const bad = await wrong(); if (bad) return bad;
+      const pictures = () => Promise.race([page.evaluate(() => Promise.all([...document.images].map(i => { i.loading = 'eager'; return i.decode().catch(() => {}); })).then(() => {})).catch(() => {}), sleep(10_000)]);
+      /** What moves from code goes to its end, or to its start if it never ends. */
+      const finish = () => page.evaluate(() => { for (const a of document.getAnimations()) try { a.finish(); } catch { a.pause(); a.currentTime = 0; } });
+      await page.addStyleTag({ content: STILL }).catch(() => {}); await quiet(8000, 500); await page.clock.fastForward(1500); await page.clock.runFor(100);
+      const tall = Math.min(TALLEST, await page.evaluate(() => document.body.scrollHeight)); await page.evaluate(() => { Object.assign(window, { lookdiffTour: true }); }); for (let y = 0; y < tall; y += size.viewport.height) { await scroll(y); await page.clock.runFor(50); }
+      await scroll(0); await page.clock.runFor(50); await page.evaluate(() => { Reflect.deleteProperty(window, 'lookdiffTour'); return document.fonts.ready.then(() => {}); });
+      await pictures(); await quiet(5000, 200); await finish(); await page.clock.runFor(1000); await quiet(3000, 100); await finish(); await page.clock.runFor(100); const bad = await wrong(); if (bad) return bad;
       const full = await page.evaluate(() => document.documentElement.scrollHeight), height = Math.min(TALLEST, full), long = full > TALLEST;
       // The capture is as tall as the page, so a bar fixed to the bottom of the screen goes to the bottom of the page.
       if (height > size.viewport.height) await page.evaluate(tall => { const vh = innerHeight, down = tall - vh; for (const e of document.querySelectorAll<HTMLElement>('body *')) if (getComputedStyle(e).position === 'fixed') { const r = e.getBoundingClientRect(); if (r.height && r.top > vh / 2 && r.bottom <= vh + 1) { const was = e.computedStyleMap().get('translate')?.toString() ?? 'none', [x = '0px', y = '0px'] = was === 'none' ? [] : was.match(/(?:[^\s(]|\((?:[^()]|\([^()]*\))*\))+/g) ?? []; e.style.translate = `${x} calc(${y} + ${down}px)`; e.setAttribute('data-lookdiff-bar', was); } } }, height);
       const links = await page.evaluate(() => [...document.querySelectorAll<HTMLAnchorElement>('a[href]')].filter(a => a.origin === location.origin && !a.hasAttribute('download')).map(a => a.pathname)), png = await picture(height), main = shot(png, { els: await page.evaluate(snapshot, vw), height, long, links });
-      if (view === 'desktop') { await page.emulateMedia({ colorScheme: 'dark' }); await page.clock.runFor(100); const night = await picture(height); if (Buffer.compare(night, png)) main.dark = shot(night, { els: await page.evaluate(snapshot, vw), height, long }); }
+      if (view === 'desktop') { await page.emulateMedia({ colorScheme: 'dark' }); await scroll(); await pictures(); await quiet(5000, 200); await finish(); await page.clock.runFor(100); const night = await picture(height); if (Buffer.compare(night, png)) main.dark = shot(night, { els: await page.evaluate(snapshot, vw), height, long }); }
       return main;
     } catch (e) { // Moving the page's clock runs its timers, and what they throw comes out here.
       const thrown = /^clock\.\w+: (?!Target|Execution context|Protocol|Timeout)([\s\S]+)/.exec((e as Error).message)?.[1]; if (thrown) errors.push(thrown); const bad = await wrong().catch(() => undefined); if (bad) return bad; throw e; }
