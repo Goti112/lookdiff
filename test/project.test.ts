@@ -52,6 +52,11 @@ test('a new dev script is used when checking again', { timeout: 30_000 }, async 
 test('an app that sends its home page round again with a cookie has started', { timeout: 10_000 }, async () => {
   put('node_modules/.bin/vite', `#!/usr/bin/env node\nrequire('http').createServer((q,r)=>r.writeHead(302,{location:'/'}).end()).listen(+process.argv[process.argv.indexOf('--port')+1],'localhost')`); const { after } = copies(); try { await after.start(); } finally { after.stop(); }
 });
+test('an app that only answers over https', { timeout: 30_000 }, async () => {
+  const key = join(ROOT, 'k.pem'), cert = join(ROOT, 'c.pem'); execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-subj', '/CN=localhost', '-days', '2'], { stdio: 'pipe' });
+  put('node_modules/.bin/vite', `#!/usr/bin/env node\nconst fs=require('fs');require('https').createServer({key:fs.readFileSync('${key}'),cert:fs.readFileSync('${cert}')},(q,r)=>r.writeHead(200,{'content-type':'text/html'}).end('<p>Safe</p>')).listen(+process.argv[process.argv.indexOf('--port')+1],'localhost')`);
+  const { after } = copies(), { capture, open } = await import('../src/capture.ts'); await after.start(); const browser = await open(); try { expect(after.url).toMatch(/^https:/); expect((await capture(browser, after.url + '/', 'desktop')).els.at(-1)!.text).toBe('Safe'); } finally { after.stop(); await browser.close(); }
+});
 test('checking again brings over settings and dependencies to both versions, and revives a dead one', { timeout: 60_000 }, async () => {
   const { before, after } = copies(), both = () => Promise.all([ask(before), ask(after)]), refresh = () => Promise.all([before.refresh(), after.refresh()]); await Promise.all([before.start(), after.start()]);
   try {

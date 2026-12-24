@@ -51,6 +51,11 @@ describe.concurrent('a whole check', { timeout: 60_000 }, () => {
     expect(titles(await check(browser, page('Welcome'), page('Goodbye')))).toEqual(['text: “Goodbye” heading: the text changed']);
   });
   test('what is there only on some visits was not taken out', async () => { let visits = 0; const ad = '<a href="#">Banner ad</a>', after: RequestListener = (_, r) => { r.writeHead(200, { 'content-type': 'text/html' }).end(html(p + (++visits > 2 ? ad : ''))); }; expect(titles(await check(browser, { '/': html(p + ad) }, after))).toEqual([]); });
+  test('two pictures that the server puts in any order are not a change', async () => {
+    const box = (c: string) => `<img width=200 height=200 style="display:block" src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="${c}"/></svg>'>`, page = (turns: boolean[]): RequestListener => { let n = 0; return (_, r) => { r.writeHead(200, { 'content-type': 'text/html' }).end(html((turns[n++] ?? true) ? box('red') + box('blue') : box('blue') + box('red'))); }; };
+    // desktop, mobile, and then the looks that confirm: the first of them happens to agree with what was seen.
+    expect(titles(await check(browser, page([true, true]), page([false, false, false, false])))).toEqual([]);
+  });
   for (const code of [404, 500]) test(`an error that turns into a ${code} does not work again`, async () => { const r = await check(browser, { '/': html('<p>Hi</p><script>throw new Error("boom")</script>') }, says(code, 'No')); expect(r.entries.map(e => e.broken)).toEqual([true]); });
   test('a link to a download is not a page', async () => {
     const pages: RequestListener = (q, r) => { if (q.url === '/export') r.writeHead(200, { 'content-disposition': 'attachment; filename=x.csv', 'content-type': 'text/csv' }).end('a,b'); else r.writeHead(200, { 'content-type': 'text/html' }).end(html('<a href=/export>Export</a>')); };

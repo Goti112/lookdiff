@@ -4,13 +4,13 @@ import type { El, Rect, Shot } from './snapshot.ts';
 export type Break = 'error' | 'image' | 'junk' | 'hidden' | 'covered' | 'overlap' | 'sideways' | 'unreadable' | 'cut' | 'crushed' | 'stretched';
 export type Kind = Break | 'removed' | 'added' | 'style' | 'text' | 'picture';
 export interface Change { prop: string; from: string; to: string }
-export interface Finding { kind: Kind; broken: boolean; name: string; says: string; at: { a: number; b: number }; before?: Rect; after?: Rect; changes: Change[]; also: Break[]; count: number; /** The message of an error. */ detail?: string; /** The same in every page and size where the cause is the same. */ keys: string[]; covers?: string; coveredBy?: string;
+export interface Finding { kind: Kind; broken: boolean; name: string; says: string; at: { a: number; b: number }; before?: Rect; after?: Rect; changes: Change[]; also: Break[]; count: number; /** The message of an error. */ detail?: string; /** The same in every page and size where the cause is the same. */ keys: string[]; covers?: string; coveredBy?: string; /** The pictures differ and it is not known why. */ vague?: boolean; /** Every element of the first version it was found in, for `unstable`. */ all?: number[];
   /** Every place it happens in. A side where it does not exist gets the point it would be at, with no size. */ spots: Spot[] }
 /** `shift` is how far down its surroundings went because of something above: what the element moved beyond that, it moved itself. `pushes` is whether coming or going made room or closed it. */
 export interface Spot { before: Rect; after: Rect; shift: number; pushes?: boolean }
 export interface Noise { a: Set<number>; b: Set<number> }
 
-const INHERITED = new Set('color font-size font-weight font-family font-style line-height letter-spacing word-spacing text-indent text-shadow text-align text-transform white-space visibility fill stroke'.split(' '));
+const INHERITED = new Set('color font-size font-weight font-family font-style line-height letter-spacing word-spacing list-style-type list-style-position list-style-image text-indent text-shadow text-align text-transform white-space visibility fill stroke'.split(' '));
 const ORDER: Break[] = ['error', 'image', 'junk', 'hidden', 'covered', 'overlap', 'sideways', 'unreadable', 'cut', 'crushed', 'stretched'];
 const JUNK = /\bundefined\b|\bNaN\b|\bnull\b|\[object Object\]|Invalid Date/;
 
@@ -56,7 +56,7 @@ const meets = (p: Rect, q: Rect) => p[0] < q[0] + q[2] && q[0] < p[0] + p[2] && 
 const hits = (p: Rect, q: Rect) => { const cut = ([x, y, w, h]: Rect): Rect => [x, y + h * 0.2, w, h * 0.6], [a, b] = [cut(p), cut(q)]; return Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]) > 3 && Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]) > 3; };
 /** Pairs of texts printed one over the other. */
 function overlaps(els: El[]): [number, number][] {
-  const rows = els.flatMap((e, i) => e.seen && !e.under?.opaque ? e.lines.map(r => ({ i, r })) : []).sort((x, y) => x.r[1] - y.r[1]), out = new Map<string, [number, number]>();
+  const rows = els.flatMap((e, i) => e.seen && !e.out && !e.under?.opaque ? e.lines.map(r => ({ i, r })) : []).sort((x, y) => x.r[1] - y.r[1]), out = new Map<string, [number, number]>();
   for (let x = 0; x < rows.length; x++) for (let y = x + 1; y < rows.length && rows[y].r[1] < rows[x].r[1] + rows[x].r[3]; y++) if (rows[x].i !== rows[y].i && hits(rows[x].r, rows[y].r)) { const p: [number, number] = [Math.min(rows[x].i, rows[y].i), Math.max(rows[x].i, rows[y].i)]; out.set(p.join(), p); }
   return [...out.values()];
 }
@@ -82,7 +82,7 @@ export function compare(a: Shot, b: Shot, noise?: Noise, m: Match = match(a, b))
   };
   const lone = (els: El[], other: El[], to: Int32Array, i: number, shot: Shot, shot2: Shot) => {
     const e = els[i]; if (!e.seen || to[i] >= 0) return false; let up = e.parent; while (up >= 0 && to[up] < 0) { if (els[up].seen && !carries(els, to, up)) return false; up = els[up].parent; }
-    if (up >= 0) { // Nothing to see if the box looks the same, and so does the place of this one, which may be outside the box.
+    if (up >= 0 && !e.out) { // Nothing to see if the box looks the same, and so does the place of this one, which may be outside the box.
       const [r, home, there] = [e.rect, els[up].rect, other[to[up]].rect]; if (looksSame(shot, home, shot2, there) && looksSame(shot, r, shot2, [there[0] + r[0] - home[0], there[1] + r[1] - home[1], r[2], r[3]])) return false;
     } return e.paints || !carries(els, to, i) && e.full !== '' || els.some((c, k) => c.parent === i && c.seen);
   };
@@ -92,14 +92,14 @@ export function compare(a: Shot, b: Shot, noise?: Noise, m: Match = match(a, b))
     if (quietB(j)) return; const i = m.toA[j];
     if (i < 0) { if (lone(B, A, m.toA, j, b, a) && (!carries(B, m.toA, j) || e.paints && !e.text)) add('added', -1, j); return; }
     const o = A[i], up = e.parent, pi = up >= 0 ? m.toA[up] : -1; if (!o.seen && !e.seen || up >= 0 && !e.seen && !B[up].seen) return; const changes: Change[] = [], resized = [2, 3].some(k => Math.abs(o.rect[k] - e.rect[k]) > 0.6); // what CSS adds to a box may follow its size
-    for (const prop of new Set([...Object.keys(o.styles), ...Object.keys(e.styles)])) { const from = o.styles[prop] ?? '', to = e.styles[prop] ?? ''; if (from === to) continue; if (prop === 'display' && pi >= 0 && e.seen && A[pi].styles.display !== B[up].styles.display && /^(inline-)?(block|flex|grid)$|^inline$/.test(to)) continue; if (INHERITED.has(prop) && pi >= 0 && A[pi].styles[prop] === from && B[up].styles[prop] === to) continue; if (resized && /^::\w+ (width|height|top|left|transform)$/.test(prop)) continue; changes.push({ prop, from, to }); }
+    for (const prop of new Set([...Object.keys(o.styles), ...Object.keys(e.styles)])) { const from = o.styles[prop] ?? '', to = e.styles[prop] ?? ''; if (from === to) continue; if (prop === 'display' && pi >= 0 && e.seen && A[pi].styles.display !== B[up].styles.display && /^(inline-)?(block|flex|grid)$|^inline$/.test(to)) continue; if (INHERITED.has(prop) && pi >= 0 && A[pi].styles[prop] === from && B[up].styles[prop] === to) continue; if (resized && /^::\w+ (width|height|top|left|transform)$/.test(prop) || /^::(placeholder|marker)/.test(prop) && (!from || !to || o.styles.color !== e.styles.color)) continue; changes.push({ prop, from, to }); }
     const [x0, y0] = place(A, i), [x1, y1] = place(B, j), shifted = Math.abs(x0 - x1) > 0.6 || Math.abs(y0 - y1) > 0.6, moved = shifted && changes.some(c => /^(margin|top|left|right|bottom|position|transform|translate|rotate|scale|align-self|order|float|grid-)/.test(c.prop));
     const pushes = changes.some(c => /^(margin|position|display|float|order|flex)/.test(c.prop)) && nudges(i, j);
     // Shadows and outlines are painted around the box, and the background of the page is everywhere.
-    const spills = changes.some(c => /^(box-shadow|text-shadow|filter|outline-(style|width|offset))$/.test(c.prop) || c.prop === 'outline-color' && e.styles['outline-style'] !== 'none'), added = changes.some(c => c.prop.startsWith('::')), out = added ? 60 : spills ? 12 : 0, wide = ([x, y, w, h]: Rect): Rect => [x - out, y - out, w + 2 * out, h + 2 * out],
+    const spills = changes.some(c => /^(box-shadow|text-shadow|filter|outline-(style|width|offset))$/.test(c.prop) || c.prop === 'outline-color' && e.styles['outline-style'] !== 'none'), added = changes.some(c => c.prop.startsWith('::')), out = added || changes.some(c => c.prop.startsWith('list-style')) ? 60 : spills ? 12 : 0, wide = ([x, y, w, h]: Rect): Rect => [x - out, y - out, w + 2 * out, h + 2 * out],
       // A light grey in place of white is easy to miss in the picture, but the change is there.
       eye = changes.some(c => /color|background|shadow|opacity|filter|^(fill|stroke)$/.test(c.prop)) ? 2 : 20, page = up < 0 && changes.some(c => c.prop.startsWith('html '));
-    const restyled = changes.length > 0 && (moved || page && !looksSame(a, [0, 0, a.width, a.height], b, [0, 0, b.width, b.height], 0, eye) || pushes || o.seen !== e.seen || !looksSame(a, wide(o.rect), b, wide(e.rect), 0, eye)), reworded = o.text !== e.text && o.full !== e.full && (!restyled || o.seen && e.seen);
+    const restyled = changes.length > 0 && (moved || o.out && e.out /* not in the picture, but there to be scrolled to */ || page && !looksSame(a, [0, 0, a.width, a.height], b, [0, 0, b.width, b.height], 0, eye) || pushes || o.seen !== e.seen || !looksSame(a, wide(o.rect), b, wide(e.rect), 0, eye)), reworded = o.text !== e.text && o.full !== e.full && (!restyled || o.seen && e.seen);
     if (reworded) add('text', i, j, [{ prop: 'text', from: o.text, to: e.text }]); if (restyled) add('style', i, j, changes); // both are told, and what broke goes with the style
     if (!reworded && !restyled && e.seen && o.seen && (o.picture || ['svg', 'canvas', 'video', 'iframe'].includes(e.tag)) && (o.picture?.src !== e.picture?.src || Math.abs(o.rect[2] - e.rect[2]) < 0.6 && Math.abs(o.rect[3] - e.rect[3]) < 0.6) ) maybe.push([i, j]);
   });
@@ -150,7 +150,7 @@ export function compare(a: Shot, b: Shot, noise?: Noise, m: Match = match(a, b))
   /** Bare text goes by its words: its box may be as wide as the page and nobody sees it. */
   const words = (els: El[], i: number): Rect => { const all = els.flatMap((e, k) => k === i ? e.lines : k > i && e.seen && [...ups(els, k)].includes(i) ? [e.rect, ...e.lines] : []), x = Math.min(...all.map(r => r[0])), y = Math.min(...all.map(r => r[1])); return all.length ? [x, y, Math.max(...all.map(r => r[0] + r[2])) - x, Math.max(...all.map(under)) - y] : reach(els[i]); };
   const spotOf = (i: number, j: number): Spot => {
-    const p = i >= 0 ? A[i] : undefined, q = j >= 0 ? B[j] : undefined, bare = ![p, q].some(e => e && (e.boxed || !e.text)) && (!p || !q || !p.seen || !q.seen || Math.abs(p.rect[2] - q.rect[2]) < 1 && Math.abs(p.rect[3] - q.rect[3]) < 1), of = (els: El[], k: number) => bare && els[k].seen ? words(els, k) : reach(els[k]);
+    const p = i >= 0 ? A[i] : undefined, q = j >= 0 ? B[j] : undefined, bare = ![p, q].some(e => e && (e.boxed || !e.text)) && (!p || !q || !p.seen || !q.seen || Math.abs(p.rect[2] - q.rect[2]) < 1 && Math.abs(p.rect[3] - q.rect[3]) < 1), of = (els: El[], k: number) => els[k].out ?? (bare && els[k].seen ? words(els, k) : reach(els[k]));
     return { ...rest(i, j), before: p ? of(A, i) : stand(B, A, m.toA, j), after: q ? of(B, j) : stand(A, B, m.toB, i) }; };
   type Member = { c: Cause; also: Break[]; lost: boolean; e: El; i: number; els: El[]; spot: Finding['spots'][number]; keys: string[] };
   const groups: { keys: Set<string>; members: Member[] }[] = [];
@@ -165,10 +165,10 @@ export function compare(a: Shot, b: Shot, noise?: Noise, m: Match = match(a, b))
     for (const g of near.slice(1)) { home.members.push(...g.members); for (const k of g.keys) home.keys.add(k); groups.splice(groups.indexOf(g), 1); } home.members.push(m); for (const k of keys) home.keys.add(k);
   }
   // The pictures differ and nothing above says why: that is told too, unless part of the page varies by itself.
-  if (!groups.length && !noise?.a.size && !noise?.b.size) { const r = differs(a, b); if (r) return [{ ...whole('picture', 'This page looks different')[0], keys: [`picture|${b.path}`], spots: [{ shift: 0, before: r, after: r }] }]; }
+  if (!groups.length && !noise?.a.size && !noise?.b.size) { const r = differs(a, b); if (r) return [{ ...whole('picture', 'This page looks different')[0], vague: true, keys: [`picture|${b.path}`], spots: [{ shift: 0, before: r, after: r }] }]; }
   return groups.map(({ keys, members }): Finding => {
     const rank = (x: Member) => x.also.length ? ORDER.indexOf(x.also[0]) : x.lost ? 50 : 99, best = Math.min(...members.map(rank)), told = best < 99 ? members.filter(x => rank(x) < 99) : members, { c, i, els, also, lost } = members.find(x => rank(x) === best)!, hidden = c.breaks.find(x => x.kind === 'covered');
-    const byIt = hidden && c.b >= 0 && hidden.other !== undefined && ![...ups(B, hidden.other)].includes(c.b), f: Finding = { spots: told.map(x => x.spot), keys: [...keys], covers: hidden && !byIt ? nameOf(B, hidden.on) : undefined, coveredBy: byIt ? barName(B, hidden.other!) : undefined, kind: also[0] ?? c.kind, broken: also.length > 0 || lost, name: nameOf(els, i), says: '', at: { a: c.a, b: c.b }, before: c.a >= 0 ? A[c.a].rect : undefined, after: c.b >= 0 ? B[c.b].rect : undefined, changes: c.changes, also, count: told.length };
+    const byIt = hidden && c.b >= 0 && hidden.other !== undefined && ![...ups(B, hidden.other)].includes(c.b), f: Finding = { all: members.map(x => x.c.a), spots: told.map(x => x.spot), keys: [...keys], covers: hidden && !byIt ? nameOf(B, hidden.on) : undefined, coveredBy: byIt ? barName(B, hidden.other!) : undefined, kind: also[0] ?? c.kind, broken: also.length > 0 || lost, name: nameOf(els, i), says: '', at: { a: c.a, b: c.b }, before: c.a >= 0 ? A[c.a].rect : undefined, after: c.b >= 0 ? B[c.b].rect : undefined, changes: c.changes, also, count: told.length };
     f.says = tell(f); return f;
   }).sort((x, y) => +y.broken - +x.broken || y.count - x.count);
 }
@@ -184,8 +184,9 @@ function effect(f: Finding): string {
   const of = (re: RegExp) => f.changes.filter(c => re.test(c.prop)), px = (s: string) => parseFloat(s), out: string[] = [], [a, b] = [f.before, f.after], font = of(/^font-size$/)[0], weight = of(/^font-weight$/)[0], round = of(/radius$/)[0], clear = of(/^opacity$/)[0];
   if (font) out.push(`has ${px(font.to) > px(font.from) ? 'bigger' : 'smaller'} text (${font.from} → ${font.to})`); if (weight) out.push(`has ${px(weight.to) > px(weight.from) ? 'bolder' : 'lighter'} text`); if (of(/^font-(family|style)$/).length) out.push('has another font');
   if (of(/^(?!outline).*color$|^(fill|stroke|(html )?background-image)$/).length) out.push('changed color'); if (round) out.push(`has ${px(round.to) > px(round.from) ? 'rounder' : 'sharper'} corners`); if (clear) out.push(px(clear.to) < px(clear.from) ? 'is more see-through' : 'is less see-through');
+  for (const [prop, what] of [['letter-spacing', 'letters'], ['word-spacing', 'words'], ['line-height', 'lines']]) { const c = f.changes.find(c => c.prop === prop); if (c && !font) out.push(`has ${(px(c.to) || 0) > (px(c.from) || 0) ? 'more' : 'less'} space between ${what}`); }
   const went = moved(f); if (a && b && of(went ? /^(display|grid|flex|align|justify|float)/ : /^(display|grid|flex|align|justify|float|order|position)/).length) out.push('is laid out differently');
-  if (of(/^rotate$/).length) out.push('is turned'); const scale = of(/^scale$/)[0]; if (scale) out.push('has another size'); if (of(/^outline/).length) out.push('has another outline');
+  if (of(/^rotate$/).length) out.push('is turned'); const scale = of(/^scale$/)[0]; if (scale) out.push('has another size'); if (of(/^outline/).length) out.push('has another outline'); if (of(/^list-style/).length) out.push('has other marks');
   if (a && b && !font && !scale) for (const [k, more, less] of [[3, 'taller', 'shorter'], [2, 'wider', 'narrower']] as const) { const d = Math.round(b[k] - a[k]); if (d && out.length < 2) out.push(`is ${Math.abs(d)} px ${d > 0 ? more : less}`); }
   if (out.length < 2 && went && of(/^(margin|top|left|right|bottom|transform|translate|position|order)/).length) out.push(went);
   if (!out.length) { const gap = of(/^(margin|padding|row-gap|column-gap)/).find(c => /px$/.test(c.from) && /px$/.test(c.to)); if (gap) out.push(`has ${px(gap.to) > px(gap.from) ? 'more' : 'less'} space around it (${gap.from} → ${gap.to})`); else if (of(/^border/).length) out.push('has another border'); else if (of(/^(box|text)-shadow/).length) out.push('has another shadow'); else if (of(/^(top|left|right|bottom|transform|translate)$/).length) out.push('has moved'); else out.push('looks different'); }
@@ -210,15 +211,23 @@ export function group(results: Result[]): Entry[] {
     const near = sets.filter(s => finding.keys.some(k => s.keys.has(k))), home = near[0] ?? { keys: new Set<string>(), where: [] }; if (!near.length) sets.push(home);
     for (const s of near.slice(1)) { home.where.push(...s.where); for (const k of s.keys) home.keys.add(k); sets.splice(sets.indexOf(s), 1); } home.where.push({ page, view, finding }); for (const k of finding.keys) home.keys.add(k);
   }
-  return sets.map(({ where }) => {
+  const entries = sets.map(({ where }): Entry => {
     const once = new Map<string, Entry['where'][number]>(); for (const w of where) { const k = `${w.page} ${w.view}`, had = once.get(k); if (!had || rank(w.finding) < rank(had.finding)) once.set(k, w); else if (rank(w.finding) === rank(had.finding)) once.set(k, { ...had, finding: { ...had.finding, count: had.finding.count + w.finding.count, spots: [...had.finding.spots, ...w.finding.spots] } }); }
     const all = [...once.values()], best = Math.min(...all.map(w => rank(w.finding))), hits = all.filter(w => rank(w.finding) === best), f = hits[0].finding; return { kind: f.kind, broken: f.broken, title: titleOf(hits.map(w => w.finding)), says: f.says, hits: hits.length, where: [...hits, ...all.filter(w => !hits.includes(w))] };
-  }).sort((x, y) => +y.broken - +x.broken || y.hits - x.hits);
+  });
+  // Two lines with the same words tell nothing more than one.
+  const told = new Map<string, Entry>(); for (const e of entries) {
+    const k = `${e.broken} ${e.title}`, had = told.get(k); if (!had) { told.set(k, e); continue; }
+    const places = new Map<string, Entry['where'][number]>(), put = (w: Entry['where'][number]) => { const at = `${w.page} ${w.view}`, p = places.get(at); places.set(at, p ? { ...p, finding: { ...p.finding, count: p.finding.count + w.finding.count, spots: [...p.finding.spots, ...w.finding.spots] } } : w); };
+    for (const w of [...had.where.slice(0, had.hits), ...e.where.slice(0, e.hits)]) put(w); const hits = places.size, rest = [...had.where.slice(had.hits), ...e.where.slice(e.hits)].filter(w => !places.has(`${w.page} ${w.view}`)); for (const w of rest) put(w);
+    told.set(k, { ...had, hits, where: [...places.values()] });
+  }
+  return [...told.values()].sort((x, y) => +y.broken - +x.broken || y.hits - x.hits);
 }
 
 /** What differs between two pictures of the same version is not to be trusted. */
 export function unstable(first: Shot, second: Shot): Set<number> {
-  const m = match(first, second), out = new Set<number>(); for (const f of compare(first, second, undefined, m)) if (f.at.a >= 0) out.add(f.at.a);
+  const m = match(first, second), out = new Set<number>(); for (const f of compare(first, second, undefined, m)) for (const i of f.all ?? [f.at.a]) if (i >= 0) out.add(i);
   first.els.forEach((e, i) => { const o = second.els[m.toB[i]]; if (!o || o.text !== e.text || (e.tag === 'canvas' || e.tag === 'video' || e.tag === 'iframe' || e.tag === 'img') && !looksSame(first, e.rect, second, o.rect, 0.001)) out.add(i); }); return out;
 }
 /** What to leave out after a second look at each version: what varies in one of them, and what one lacks now but had, or gets, the other time. */

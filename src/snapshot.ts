@@ -5,6 +5,7 @@ export interface El {
   text: string; full: string; label: string;
   rect: Rect; lines: Rect[]; styles: Record<string, string>;
   seen: boolean; paints: boolean; /** Has a background, a border or something else that shows its edges. */ boxed: boolean; clickable: boolean;
+  /** Out of sight in a box that scrolls: the part of the picture where that box is. */ out?: Rect;
   picture?: { src: string; broken: boolean; stretched: boolean };
   /** The element on top of this one, and whether it hides what is below. */
   under?: { by: number; opaque: boolean; /** A bar fixed to the bottom, seen at the end of the page. */ bar?: boolean };
@@ -17,7 +18,7 @@ export function snapshot(viewWidth: number): El[] {
   const PROPS = ('display position visibility opacity color background-color background-image font-size font-weight font-family font-style line-height letter-spacing text-align text-transform text-decoration-line white-space overflow-x overflow-y width height min-width min-height max-width max-height ' +
     'padding-top padding-right padding-bottom padding-left margin-top margin-right margin-bottom margin-left top right bottom left flex-direction flex-wrap flex-grow flex-shrink flex-basis align-items align-self justify-content row-gap column-gap grid-template-columns grid-template-rows grid-column-start grid-column-end order float ' +
     'border-top-width border-right-width border-bottom-width border-left-width border-top-color border-right-color border-bottom-color border-left-color border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius box-shadow transform object-fit fill stroke filter ' +
-    'rotate scale translate outline-style outline-width outline-color outline-offset text-shadow clip-path background-size background-position-x background-position-y text-decoration-color text-indent word-spacing backdrop-filter').split(' ');
+    'rotate scale translate outline-style outline-width outline-color outline-offset text-shadow clip-path background-size background-position-x background-position-y text-decoration-color text-indent word-spacing backdrop-filter list-style-type list-style-position list-style-image').split(' ');
   const SKIP = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT', 'NEXTJS-PORTAL', 'VITE-ERROR-OVERLAY', 'BR', 'WBR']), LEAF = new Set(['svg', 'IMG', 'VIDEO', 'CANVAS', 'IFRAME', 'SELECT', 'INPUT', 'TEXTAREA']);
   const ink = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })!, known = new Map<string, number[]>();
   const rgba = (c: string) => { let v = known.get(c); if (!v) { ink.clearRect(0, 0, 1, 1); ink.fillStyle = '#000'; ink.fillStyle = c; ink.fillRect(0, 0, 1, 1); known.set(c, v = [...ink.getImageData(0, 0, 1, 1).data]); } return v; };
@@ -42,18 +43,19 @@ export function snapshot(viewWidth: number): El[] {
     const cs = getComputedStyle(e), map = e.computedStyleMap(), r = e.getBoundingClientRect(), box: Box = [r.left + sx, r.top + sy, r.right + sx, r.bottom + sy], styles: Record<string, string> = {};
     for (const p of PROPS) styles[p] = map.get(p)?.toString() ?? '';
     // Without a line, its color is that of the text and says nothing.
-    if (styles['outline-style'] === 'none') styles['outline-color'] = styles['outline-width'] = ''; if (styles['text-decoration-line'] === 'none') styles['text-decoration-color'] = '';
+    if (styles['outline-style'] === 'none') styles['outline-color'] = styles['outline-width'] = ''; if (styles['text-decoration-line'] === 'none') styles['text-decoration-color'] = ''; for (const s of ['top', 'right', 'bottom', 'left']) if (!parseFloat(cs.getPropertyValue(`border-${s}-width`))) styles[`border-${s}-color`] = '';
     const grown = e.getAttribute('data-lookdiff-box'); if (grown !== null) Object.assign(styles, JSON.parse(grown)); // it was let grow to take the picture
     const bar = e.getAttribute('data-lookdiff-bar'); if (bar !== null) styles.translate = bar; // it was moved to take the picture
     if (parent < 0) { const root = document.documentElement.computedStyleMap(); for (const p of ['background-color', 'background-image', 'background-size', 'background-position-x', 'background-position-y']) styles[`html ${p}`] = root.get(p)?.toString() ?? ''; }
     for (const side of ['before', 'after']) { const q = getComputedStyle(e, '::' + side); if (q.content !== 'none' && q.content !== 'normal' && cs.display !== 'none') { for (const p of ['content', 'color', 'background-color', 'background-image', 'display', 'opacity', 'position', 'width', 'height', 'top', 'left', 'border-top-width', 'border-left-width', 'border-top-left-radius', 'box-shadow', 'transform', 'rotate', 'scale', 'translate']) styles[`::${side} ${p}`] = q.getPropertyValue(p); if (parseFloat(q.borderTopWidth)) styles[`::${side} border-top-color`] = q.borderTopColor; } }
+    if (e.matches(':placeholder-shown')) styles['::placeholder color'] = getComputedStyle(e, '::placeholder').color; if (cs.display === 'list-item' && cs.listStyleType !== 'none') styles['::marker color'] = getComputedStyle(e, '::marker').color;
     for (const p in styles) if (styles[p].includes(location.origin)) styles[p] = styles[p].replaceAll(location.origin, ''); // the two versions have different addresses
     const clips = (v: string) => v === 'hidden' || v === 'clip', scrolls = (v: string) => v === 'auto' || v === 'scroll';
     const lines: Rect[] = [], spots: Box[] = []; let text = ''; if (e.shadowRoot) components = true;
     for (const n of shown(e)) if (n.nodeType === 3 && clean(n.nodeValue)) { text += ' ' + n.nodeValue; const g = document.createRange(); g.selectNodeContents(n); for (const q of g.getClientRects()) if (q.width > 0.5) { lines.push([q.left + sx, q.top + sy, q.width, q.height]); spots.push([q.left + sx, q.top + sy, q.right + sx, q.bottom + sy]); } }
     const own = (b: Box): Box => { const o: Box = [...b]; if (clips(cs.overflowX)) { o[0] = Math.max(o[0], box[0]); o[2] = Math.min(o[2], box[2]); } if (clips(cs.overflowY)) { o[1] = Math.max(o[1], box[1]); o[3] = Math.min(o[3], box[3]); } return o; };
     const inner = own(hard); let innerAny = own(any); if (scrolls(cs.overflowX) || scrolls(cs.overflowY)) innerAny = meet(innerAny, box);
-    const gone = faded || cs.opacity === '0', visible = !gone && cs.visibility === 'visible' && cs.display !== 'none', size = parseFloat(cs.fontSize), tidy = cs.textOverflow === 'ellipsis' || cs.webkitLineClamp !== 'none';
+    const gone = faded || cs.opacity === '0', visible = !gone && cs.visibility === 'visible' && cs.display !== 'none' && e.checkVisibility(), size = parseFloat(cs.fontSize), tidy = cs.textOverflow === 'ellipsis' || cs.webkitLineClamp !== 'none';
     const shownText = spots.filter(s => area(meet(s, inner)) > 4), tops = [...new Set(lines.map(l => Math.round(l[1])))].sort((a, b) => a - b), tag = e.tagName.toLowerCase(), i = els.length;
     const clear = (c: string) => rgba(c)[3] < 8, border = ['top', 'right', 'bottom', 'left'].some(s => parseFloat(cs.getPropertyValue(`border-${s}-width`)) > 0 && !clear(cs.getPropertyValue(`border-${s}-color`))),
       boxed = border || !clear(cs.backgroundColor) || cs.backgroundImage !== 'none' || cs.boxShadow !== 'none' || Object.keys(styles).some(k => k.startsWith('::'));
@@ -67,6 +69,7 @@ export function snapshot(viewWidth: number): El[] {
     };
     if (e instanceof HTMLImageElement) { const px = (...l: string[]) => l.reduce((n, p) => n + parseFloat(cs.getPropertyValue(p)), 0), edge = cs.boxSizing === 'border-box', a = e.naturalWidth / e.naturalHeight, b = (px('width') - (edge ? px('padding-left', 'padding-right', 'border-left-width', 'border-right-width') : 0)) / (px('height') - (edge ? px('padding-top', 'padding-bottom', 'border-top-width', 'border-bottom-width') : 0)); el.picture = { src: (e.currentSrc || e.src).replace(location.origin, ''), broken: e.complete && !e.naturalWidth && !!e.getAttribute('src'), stretched: cs.objectFit === 'fill' && r.width > 8 && r.height > 8 && Math.abs(Math.log(a / b)) > 0.12 }; }
     if (LEAF.has(e.tagName)) el.text = clean(field(e));
+    if (el.seen && !area(meet(box, any)) && r.width * r.height > 4) el.out = [any[0], any[1], Math.max(0, any[2] - any[0]), Math.max(0, any[3] - any[1])];
     els.push(el); nodes.push(e); index.set(e, i);
     if (!LEAF.has(e.tagName)) for (const c of shown(e)) if (c instanceof Element) walk(c, i, inner, innerAny, gone);
     el.full = LEAF.has(e.tagName) ? el.text : brief(clean(components ? said(e) : e.textContent)); el.seen ||= els.some((c, k) => k > i && c.parent === i && c.seen);
@@ -78,7 +81,7 @@ export function snapshot(viewWidth: number): El[] {
   /** Everything at a point, as seen from the innermost component the element is in: from outside, only the component itself shows. */
   const pile = (e: Element, x: number, y: number) => { let root = e.getRootNode(); for (let u: Element | null = e; u; u = u.parentElement) if (u.assignedSlot) { root = u.assignedSlot.getRootNode(); break; } return (root as ShadowRoot | Document).elementsFromPoint(x, y); };
   // What lies on top of each text and control, one screen at a time.
-  const jobs = els.map((el, i) => ({ el, i, at: el.lines[0] ?? el.rect })).filter(j => j.el.seen && (j.el.lines.length || j.el.clickable || LEAF.has(nodes[j.i].tagName))).sort((a, b) => a.at[1] - b.at[1]);
+  const jobs = els.map((el, i) => ({ el, i, at: el.lines[0] ?? el.rect })).filter(j => j.el.seen && !j.el.out && (j.el.lines.length || j.el.clickable || LEAF.has(nodes[j.i].tagName))).sort((a, b) => a.at[1] - b.at[1]);
   const bars = nodes.flatMap((e, i) => e.hasAttribute('data-lookdiff-bar') ? [{ e: e as HTMLElement, i, r: els[i].rect }] : []); for (const b of bars) b.e.style.pointerEvents = 'none';
   // What lets clicks through is on top all the same, but it has to be asked for. It only covers if nothing shows through it.
   const mute = new Map<Element, string | null>(); for (const e of nodes) if (getComputedStyle(e).pointerEvents === 'none' && !bars.some(b => holds(b.e, e))) mute.set(e, e.getAttribute('style')); for (const e of mute.keys()) (e as HTMLElement).style.setProperty('pointer-events', 'auto', 'important');

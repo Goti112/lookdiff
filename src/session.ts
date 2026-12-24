@@ -1,7 +1,7 @@
 import { availableParallelism } from 'node:os';
 import type { Browser } from 'playwright-core';
 import { capture, type Outside, type View } from './capture.ts';
-import { compare, type Entry, type Finding, group, noiseOf, type Result, unstable } from './compare.ts';
+import { compare, type Entry, type Finding, group, type Noise, noiseOf, type Result, unstable } from './compare.ts';
 import { type Copy, Problem } from './project.ts';
 import type { Shot } from './snapshot.ts';
 
@@ -79,14 +79,15 @@ export class Session {
       const asked = new Set<string>(), batch: typeof open = []; for (const o of [...open]) { if (o.findings.every(known)) { open.splice(open.indexOf(o), 1); settle(o); } else if (o.findings.some(f => !known(f) && !f.keys.some(k => asked.has(k)))) { open.splice(open.indexOf(o), 1); batch.push(o); for (const f of o.findings) for (const k of f.keys) asked.add(k); } }
       await each(batch, async o => {
         const k = key(o.page, o.view), bad = (s: Shot) => !!s.error || s.status >= 400, sometimes = (s: Shot) => { const n = `${o.page} fails only sometimes: ${s.error?.split('\n')[0] ?? `error ${s.status}`}`; if (!notes.includes(n)) notes.push(n); };
+        const varies: Noise = { a: new Set(), b: new Set() };
         try {
           for (let n = 0; n < 4; n++) {
             const [a2, b2] = await Promise.all([this.take('before', o.page, o.view), this.take('after', o.page, o.view)]);
             // A picture that failed by chance, or one from an earlier check when the data was another, gives way to the new one.
             const luckA = bad(o.a) && !bad(a2), luckB = bad(o.b) && !bad(b2), late = kept.has(k) && !bad(a2) && (compare(o.a, a2).length > 0 || unstable(o.a, a2).size > 0); if (luckA) sometimes(o.a); if (luckB) sometimes(o.b); o.a.drop(); o.b.drop();
-            if (luckA || late) { o.a = a2; this.old.set(k, a2); kept.delete(k); } if (luckB) o.b = b2; if (luckA || luckB || late) { o.findings = compare(o.a, o.b); if (o.findings.length) continue; break; }
-            const flaky = !bad(o.a) && bad(a2) ? a2 : !bad(o.b) && bad(b2) ? b2 : undefined; if (flaky) sometimes(flaky); /* nothing to learn from this look */ else o.findings = compare(o.a, o.b, noiseOf(o.a, o.b, a2, b2));
-            for (const s of [a2, b2]) s.drop(); break;
+            if (luckA || late) { o.a = a2; this.old.set(k, a2); kept.delete(k); } if (luckB) o.b = b2; if (luckA || luckB || late) { varies.a.clear(); varies.b.clear(); o.findings = compare(o.a, o.b); if (o.findings.length) continue; break; }
+            const flaky = !bad(o.a) && bad(a2) ? a2 : !bad(o.b) && bad(b2) ? b2 : undefined; if (flaky) sometimes(flaky); /* nothing to learn from this look */ else { const more = noiseOf(o.a, o.b, a2, b2); for (const side of ['a', 'b'] as const) for (const i of more[side]) varies[side].add(i); o.findings = compare(o.a, o.b, varies); }
+            for (const s of [a2, b2]) s.drop(); if (flaky || !o.findings.some(f => f.vague)) break; // what has no known cause may be chance, as when the server deals the same cards in another order: it takes more looks
           }
         } catch { /* the first look stands */ } o.a.drop(); o.b.drop();
         for (const f of o.findings) for (const k of f.keys) sure.add(k); settle(o);

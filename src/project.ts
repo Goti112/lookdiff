@@ -1,5 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { get } from 'node:http';
+import { get as getSafe } from 'node:https';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -77,6 +79,9 @@ function installed(modules: string): string {
   return JSON.stringify([['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml', '.prisma/client/index.js', ...list('.pnpm').filter(d => d.startsWith('@prisma+client')).map(d => `.pnpm/${d}/node_modules/.prisma/client/index.js`)].map(at), list('').filter(d => !d.startsWith('.')).flatMap(d => d.startsWith('@') ? list(d).map(p => `${d}/${p}`) : d).sort()]);
 }
 
+/** Whether anything answers there, whatever it says. */
+const answers = (url: string) => new Promise<boolean>(ok => { const q = (url.startsWith('https') ? getSafe : get)(url, { rejectUnauthorized: false, timeout: 100_000 }, r => { r.destroy(); ok(true); }); q.on('error', () => ok(false)); q.on('timeout', () => q.destroy()); });
+
 export type Side = 'before' | 'after';
 export class Copy {
   readonly dir: string; url = ''; private kid?: ChildProcess; private log = ''; private seen = new Map<string, string>(); private p: Project; private side: Side; private alive = false; private modules = ''; private settings = new Map<string, string>();
@@ -122,7 +127,7 @@ export class Copy {
     const port = await new Promise<number>(r => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => r(port)); }); }), next = this.p.framework === 'next'; this.log = '';
     const kid = this.kid = spawn(join(this.dir, 'node_modules', '.bin', this.p.framework), next ? ['dev', ...this.p.flags, '-p', `${port}`] : [...this.p.flags, '--port', `${port}`, '--strictPort', '--host', 'localhost'], { cwd: this.dir, detached: true, env: { ...process.env, ...this.p.env, PORT: `${port}`, BROWSER: 'none', NEXT_TELEMETRY_DISABLED: '1', FORCE_COLOR: '0' } }); kids.add(kid);
     let dead = false; kid.on('error', () => { dead = true; }); kid.on('exit', () => { dead = true; if (this.kid === kid) this.alive = false; }); for (const s of [kid.stdout!, kid.stderr!]) s.on('data', d => { this.log = (this.log + d).slice(-20_000); }); this.url = `http://localhost:${port}`;
-    for (const t = Date.now(); Date.now() - t < 120_000;) { try { await fetch(this.url, { redirect: 'manual', signal: AbortSignal.timeout(100_000) }); this.alive = !dead; return; } catch { if (dead) break; await new Promise(r => setTimeout(r, 150)); } }
+    for (const t = Date.now(); Date.now() - t < 120_000;) { for (const url of [`http://localhost:${port}`, `https://localhost:${port}`]) if (await answers(url)) { this.url = url; this.alive = !dead; return; } if (dead) break; await new Promise(r => setTimeout(r, 150)); }
     throw new Problem(`${this.side === 'before' ? 'The version in the commit' : 'The app with your changes'} does not start.`, this.tail());
   }
   // eslint-disable-next-line no-control-regex

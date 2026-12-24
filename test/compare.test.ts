@@ -1,7 +1,7 @@
 import type { Browser } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { capture, open } from '../src/capture.ts';
-import { compare, group, unstable } from '../src/compare.ts';
+import { compare, group, noiseOf, unstable } from '../src/compare.ts';
 
 let browser: Browser; const now = new Date('2026-01-15T12:00:00Z');
 beforeAll(async () => { browser = await open(); }); afterAll(() => browser.close());
@@ -24,6 +24,14 @@ describe('not a problem', () => {
 });
 test('what varies between two pictures of the same page is ignored', async () => {
   const [a, a2, b] = await Promise.all([shot('<p>Served in 12 ms</p><p>Hello</p>'), shot('<p>Served in 34 ms</p><p>Hello</p>'), shot('<p>Served in 56 ms</p><p>Hello</p>')]); expect(compare(a, b)).toHaveLength(1); expect(compare(a, b, { a: unstable(a, a2), b: new Set() })).toEqual([]);
+});
+test('everything that varies is left out, also when it varies in the same way', async () => {
+  const page = list('Ann', 'Bob', 'Cid', 'Dan'), css = 'li{font-size:12px;color:#a00}b{letter-spacing:2px}', [bare, dressed] = await Promise.all([shot(page), shot(page, css)]);
+  expect(compare(bare, dressed)).not.toEqual([]); expect(compare(bare, dressed, noiseOf(bare, dressed, dressed, dressed))).toEqual([]); expect(compare(dressed, bare, noiseOf(dressed, bare, dressed, dressed))).toEqual([]);
+});
+test('no two entries say the same', async () => {
+  const [a, b, c, d] = await Promise.all([shot('<p>One</p><p>Uno</p>'), shot('<p>One</p><p>Uno</p>', 'p{color:#fefefe}'), shot('<h2>Two</h2><h2>Dos</h2>', 'h2{color:#111}'), shot('<h2>Two</h2><h2>Dos</h2>', 'h2{color:#fdfdfd}')]);
+  const e = group([{ page: '/', view: 'desktop', findings: compare(a, b) }, { page: '/b', view: 'desktop', findings: compare(c, d) }]); expect(e.map(x => x.title)).toEqual(['Text can’t be read']); expect(e[0].hits).toBe(2); expect(e[0].where.map(w => w.page)).toEqual(['/', '/b']);
 });
 test('the same cause in two pages is one entry', async () => {
   const [a, b] = await Promise.all([shot('<button class=btn>Buy</button>'), shot('<button class=btn>Buy</button>', '.btn{background:#080}')]), findings = compare(a, b); const e = group([{ page: '/', view: 'desktop', findings }, { page: '/cart', view: 'desktop', findings }]); expect(e).toHaveLength(1); expect(e[0].where).toHaveLength(2);

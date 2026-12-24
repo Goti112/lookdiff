@@ -54,6 +54,8 @@ Leave it open while you work: press Enter, or **Check again** in the report, to 
 - It only sees pages anyone can open. Pages behind a login come later; it tells you which ones it skipped.
 - From pages of one kind, like `/post/1` and `/post/2`, it looks at two, and tells you how many it left out.
 - It does not work yet with an app inside a pnpm workspace, whose dependencies are kept outside its folder.
+- A box that scrolls in place of the page, as in many dashboards, is seen whole. In smaller ones, like a table with its own scroll, what is out of sight is compared too, but the picture shows only the box.
+- Live data that comes through a WebSocket is not there in either version: sockets are blocked too.
 - In a script or in CI it prints the result and ends with `0` (nothing broken), `1` (something looks broken) or `2` (it could not look at everything).
 
 ## License
