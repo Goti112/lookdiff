@@ -20,13 +20,17 @@ export function recall(dir: string): Login | undefined { try { return JSON.parse
 /** Says whether there was one. */
 export function forget(dir: string): boolean { try { rmSync(fileOf(dir)); return true; } catch { return false; } }
 
+async function visible(): Promise<Browser> {
+  for (const channel of ['chrome', 'msedge', undefined]) try { return await chromium.launch({ channel, headless: false, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }); } catch { /* try the next one */ }
+  throw new Problem('The window to log in could not be opened.', 'It needs Google Chrome and a desktop.');
+}
 /** Opens the app in a window and waits until the person says that they are in. */
-export async function ask(url: string, ready: Promise<unknown>): Promise<Login> {
-  let browser: Browser | undefined; for (const channel of ['chrome', 'msedge', undefined]) try { browser = await chromium.launch({ channel, headless: false, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }); break; } catch { /* try the next one */ }
-  if (!browser) throw new Problem('The window to log in could not be opened.', 'It needs Google Chrome and a desktop.');
+export async function ask(url: string, ready: Promise<unknown>, start = visible): Promise<Login> {
+  const browser = await start();
   try {
-    const context = await browser.newContext({ viewport: null, ignoreHTTPSErrors: true }), page = await context.newPage(); await page.goto(url, { timeout: 60_000 }).catch(() => {});
+    const context = await browser.newContext({ viewport: null, ignoreHTTPSErrors: true }), page = await context.newPage();
     const shut = new Promise<never>((_, no) => { const gone = () => no(new Problem('The window was closed before you said you were in.', 'Leave it open, log in, and press Enter here.')); browser.on('disconnected', gone); context.on('page', p => p.on('close', () => { if (!context.pages().length) gone(); })); page.on('close', () => { if (!context.pages().length) gone(); }); });
-    await Promise.race([ready, shut]); return own(await context.storageState({ indexedDB: true }));
+    // It may be closed before the page has loaded.
+    shut.catch(() => {}); await Promise.race([page.goto(url, { timeout: 60_000 }).catch(() => {}), shut]); await Promise.race([ready, shut]); return own(await context.storageState({ indexedDB: true }));
   } finally { await browser.close().catch(() => {}); }
 }
