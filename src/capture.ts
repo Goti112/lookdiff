@@ -114,8 +114,8 @@ export async function capture(browser: Browser, url: string, view: 'desktop' | '
       const sure = async (first = look): Promise<Shot> => { for (let n = 0; ; n++) try { const s = await (n ? look : first)(); if (s.error || await same()) return s; throw new Error(AGAIN); } catch (e) { if (n > 2 || !(e as Error).message.includes(AGAIN) && !/Execution context was destroyed/.test((e as Error).message)) throw e; await page.waitForLoadState('load'); if (n === 2) await page.route('**/*', r => r.request().isNavigationRequest() && r.request().frame() === page.mainFrame() ? r.abort('aborted') : r.fallback()); } };
       const main = await sure(); if (main.error) return main;
       if (view === 'desktop') {
-        await page.emulateMedia({ colorScheme: 'dark' });
-        const night = await sure(async () => { await scroll(); await pictures(); await quiet(5000, 200); await finish(); await page.clock.runFor(100); await finish(); if (!await same()) throw new Error(AGAIN); return shot(await picture(main.height), { els: await page.evaluate(snapshot, vw), height: main.height, long: main.long }); });
+        await page.emulateMedia({ colorScheme: 'dark' }); last = performance.now(); // what was still before does not count: now it asks for its dark pictures
+        const night = await sure(async () => { await scroll(); await quiet(5000, 200); await pictures(); await finish(); await page.clock.runFor(100); await finish(); if (!await same()) throw new Error(AGAIN); return shot(await picture(main.height), { els: await page.evaluate(snapshot, vw), height: main.height, long: main.long }); });
         if (Buffer.compare(night.png, main.png)) main.dark = night;
       }
       return main;
