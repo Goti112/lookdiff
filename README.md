@@ -36,14 +36,10 @@ It runs your app twice, once as it was in the last commit and once with your cha
 
 ## Install
 
-You need Linux or macOS, Node 20.12 or newer and Google Chrome. It is not on npm yet, so for now it is installed from here:
+You need Linux or macOS, Node 20.12 or newer and Google Chrome.
 
 ```sh
-git clone https://github.com/Goti112/lookdiff.git
-cd lookdiff
-npm install
-npm run build
-npm link
+npm install -g https://github.com/Goti112/lookdiff/releases/download/v0.1.0/lookdiff-0.1.0.tgz
 ```
 
 Then run `lookdiff` in the folder of a Next.js or Vite app that is in a git repository and has its dependencies installed.
@@ -95,6 +91,8 @@ flowchart LR
 ## Tests
 
 ```sh
+git clone https://github.com/Goti112/lookdiff.git && cd lookdiff
+npm install
 npm test         # 179 tests, against real pages in Chrome
 npm run bench    # 20 things that break and 10 harmless changes
 ```
