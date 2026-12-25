@@ -44,10 +44,15 @@ function unroll() {
 // eslint-disable-next-line no-control-regex
 const tidy = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '').replace(/(?:file:\/\/)?\/[^\s:]*?\/lookdiff\/run-\d+\/(?:before|after)\//g, '').replace(/\n\s*(at |Import trace|Parsing )[\s\S]*$/, '').trim().split('\n').slice(0, 14).join('\n');
 
-const AGAIN = 'the page has loaded again';
+const AGAIN = 'the page has loaded again', WIDTH = 'the window has changed its width';
 
 /** The same page always gives the same picture: the clock stands still, chance is fixed and nothing moves. */
 export async function capture(browser: Browser, url: string, view: 'desktop' | 'mobile', now = new Date(), outside: Outside = new Map(), login?: Login): Promise<Shot> {
+  // On a Mac no window is narrower than 500 px, and a Chrome that has just started may go back to that halfway through a phone.
+  for (let n = 0; ; n++) try { return await attempt(browser, url, view, now, outside, login, n > 1); } catch (e) { if (n > 1 || !(e as Error).message.includes(WIDTH)) throw e; }
+}
+
+async function attempt(browser: Browser, url: string, view: 'desktop' | 'mobile', now: Date, outside: Outside, login: Login | undefined, anyWidth: boolean): Promise<Shot> {
   const size = VIEWS[view], context = await browser.newContext({ ...size, storageState: login && at(login, new URL(url).origin), locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', ignoreHTTPSErrors: true, colorScheme: 'light', serviceWorkers: 'block' }), errors: string[] = []; let partial = false;
   try {
     const home = new URL(url).origin;
@@ -94,7 +99,11 @@ export async function capture(browser: Browser, url: string, view: 'desktop' | '
       /** What moves goes to its end. What never ends, or goes with the scroll, is taken away. */
       const finish = () => page.evaluate(() => { for (const a of document.getAnimations()) try { if (a.timeline !== document.timeline) a.cancel(); else a.finish(); } catch { a.cancel(); } });
       /** Whether it is still the page that was made ready: the dev server loads it again when it has compiled something. */
-      const same = () => page.evaluate(() => 'lookdiffHere' in window);
+      let wide: number | undefined = view === 'desktop' ? vw : undefined; // a page not made for phones chooses its own width
+      const same = async () => {
+        const [here, width, fits] = await page.evaluate(phone => ['lookdiffHere' in window, phone ? document.documentElement.clientWidth : innerWidth, /width\s*=\s*device-width/.test(document.querySelector<HTMLMetaElement>('meta[name=viewport]')?.content ?? '')] as const, view === 'mobile');
+        if (here && !anyWidth) { wide ??= fits ? vw : width; if (width !== wide) throw new Error(WIDTH); } return here;
+      };
       /** Makes the page ready and takes the picture. */
       const look = async (): Promise<Shot> => {
         await page.evaluate(() => { Object.assign(window, { lookdiffHere: true }); }); await page.addStyleTag({ content: STILL }).catch(() => {});
