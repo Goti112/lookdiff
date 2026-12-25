@@ -18,8 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15-intel]
-        # The two slowest files, and the rest.
-        files: [check, missed, both capture cli compare login project report session waits window]
+        # Shared out so that all take about as long.
+        files: [check, pages, missed, both cli compare report session, capture login project waits window]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
