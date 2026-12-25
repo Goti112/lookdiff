@@ -95,11 +95,11 @@ flowchart LR
 ## Tests
 
 ```sh
-npm test         # 174 tests, con páginas reales en Chrome
+npm test         # 176 tests, con páginas reales en Chrome
 npm run bench    # 20 cosas que se rompen y 10 cambios inofensivos
 ```
 
-El benchmark hace un cambio cada vez en una tienda de ejemplo. Tiene que encontrar cada una de las 20 roturas, en el elemento correcto y con el nombre correcto, y callar con los 10 cambios inofensivos. Los dos se ejecutan en cada push.
+El benchmark hace un cambio cada vez en una tienda de ejemplo. Tiene que encontrar cada una de las 20 roturas, en el elemento correcto y con el nombre correcto, y callar con los 10 cambios inofensivos. Los dos se ejecutan con cada cambio, en Linux y en macOS.
 
 ## Conviene saber
 

@@ -95,11 +95,11 @@ flowchart LR
 ## Tests
 
 ```sh
-npm test         # 174 tests, against real pages in Chrome
+npm test         # 176 tests, against real pages in Chrome
 npm run bench    # 20 things that break and 10 harmless changes
 ```
 
-The benchmark makes one edit at a time to a sample shop. It has to find each of the 20 breakages, at the right element and with the right name, and stay silent for the 10 harmless ones. Both run on every push.
+The benchmark makes one edit at a time to a sample shop. It has to find each of the 20 breakages, at the right element and with the right name, and stay silent for the 10 harmless ones. Both run on every change, on Linux and on macOS.
 
 ## Good to know
 
