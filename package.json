@@ -17,6 +17,7 @@
     "test": "vitest run",
     "check": "tsc --noEmit",
     "bench": "node bench/run.ts",
+    "smoke": "sh test/smoke.sh",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "npm run build"
   },

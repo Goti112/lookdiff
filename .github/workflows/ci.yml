@@ -2,15 +2,24 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,4 +30,23 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run bench
-      - run: npm pack --dry-run
+      - run: npm run build
+      - run: npm run smoke
+
+  oldest-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Only what people install has to work there, not the tools to develop it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.12.0
+      - run: npm ci --omit=dev
+      - run: npm run smoke
